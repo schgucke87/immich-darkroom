@@ -1,9 +1,8 @@
 <?xml version="1.0"?>
 <Container version="2">
   <Name>immich-darkroom</Name>
-  <!-- Replace OWNER with your GitHub user name (image is built by .github/workflows/docker.yml) -->
-  <Repository>ghcr.io/OWNER/immich-darkroom:latest</Repository>
-  <Registry>https://github.com/OWNER/immich-darkroom/pkgs/container/immich-darkroom</Registry>
+  <Repository>ghcr.io/schgucke87/immich-darkroom:latest</Repository>
+  <Registry>https://github.com/schgucke87/immich-darkroom/pkgs/container/immich-darkroom</Registry>
   <Network>bridge</Network>
   <Shell>bash</Shell>
   <Privileged>false</Privileged>

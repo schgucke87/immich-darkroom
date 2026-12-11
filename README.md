@@ -34,7 +34,7 @@ Sie greift über die Immich-API auf deine Bibliothek zu. Das **Original bleibt i
 ### 1. Image bauen lassen (einmalig)
 
 Repository nach GitHub pushen. Der Workflow `.github/workflows/docker.yml` baut das Image automatisch
-und legt es als `ghcr.io/<dein-github-name>/immich-darkroom:latest` ab.
+und legt es als `ghcr.io/schgucke87/immich-darkroom:latest` ab.
 Ist das Repository privat, stelle das Paket in GitHub unter *Packages → Package settings* auf
 „public“ oder hinterlege auf Unraid einen Registry-Login.
 
@@ -47,7 +47,7 @@ Immich → Kontoeinstellungen → API-Schlüssel → Neuer Schlüssel. Nötige R
 ### 3. Container anlegen
 
 Lege `unraid/immich-darkroom.xml` unter `/boot/config/plugins/dockerMan/templates-user/my-immich-darkroom.xml`
-ab und ersetze dort `OWNER` durch deinen GitHub-Namen.
+ab (das Template zeigt bereits auf `ghcr.io/schgucke87/immich-darkroom:latest`).
 Danach: *Docker → Add Container → Template: immich-darkroom*.
 
 | Variable | Bedeutung |
