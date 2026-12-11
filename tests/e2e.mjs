@@ -72,10 +72,11 @@ await shot('08-before');
 await page.keyboard.press('\\');
 
 // save
+await page.click('#btn-save-more');
+await shot('09a-save-menu');
+await page.keyboard.press('Escape');
 await page.click('#btn-save');
-await page.click('.modal-box button.primary');
-await page.waitForSelector('#toast:not(.hidden)', { timeout: 120000 });
-await page.waitForFunction(() => document.querySelector('#modal').classList.contains('hidden'), null, { timeout: 120000 });
+await page.waitForFunction(() => !window.__darkroom.saving && /gespeichert/i.test(document.querySelector('#toast').textContent), null, { timeout: 120000 });
 console.log('toast:', await page.textContent('#toast'));
 await shot('09-saved');
 

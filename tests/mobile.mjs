@@ -110,11 +110,11 @@ await page.goBack();
 await page.waitForFunction((id) => window.__darkroom.id === id && window.__darkroom.px, id0, { timeout: 60000 });
 
 // save
-await page.locator('#btn-save').tap();
-await page.waitForSelector('#modal:not(.hidden)');
+await page.locator('#btn-save-more').tap();
+await page.waitForSelector('#save-menu:not(.hidden)');
 await shot('7-save');
-await page.locator('#modal button.primary').tap();
-await page.waitForSelector('#modal.hidden', { state: 'attached', timeout: 90000 });
+await page.locator('#save-menu button', { hasText: 'Speichern' }).first().tap();
+await page.waitForFunction(() => !window.__darkroom.saving && /gespeichert/i.test(document.querySelector('#toast').textContent), null, { timeout: 90000 });
 ok(/gespeichert/i.test(await page.locator('#toast').textContent()), 'saved from mobile');
 
 // landscape

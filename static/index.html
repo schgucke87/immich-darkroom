@@ -36,10 +36,14 @@
     <button id="btn-100" class="d-only" title="100 % (Z)">1:1</button>
     <span id="zoom-label" class="muted d-only"></span>
     <span class="sep d-only"></span>
-    <button id="btn-save" class="primary" title="In Immich speichern (Strg+S)"><span class="d-only">In Immich speichern</span><span class="m-only">Speichern</span></button>
+    <div class="split" id="save-split">
+      <button id="btn-save" class="primary" title="In Immich speichern (Strg+S)"><span class="lbl">Speichern</span></button>
+      <button id="btn-save-more" class="primary caret" title="Weitere Speicheroptionen" aria-label="Weitere Speicheroptionen" aria-haspopup="menu"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
+    </div>
   </div>
   <button id="btn-install" class="small hidden" title="Darkroom als App installieren">App installieren</button>
   <div id="conn" class="conn" title="Verbindung zu Immich"></div>
+  <button id="btn-settings" class="icon-btn" title="Einstellungen" aria-label="Einstellungen"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/></svg></button>
   <button id="btn-logout" class="small hidden" title="Abmelden">Abmelden</button>
 </header>
 
@@ -136,6 +140,7 @@
 
 <div id="modal" class="modal hidden"><div class="modal-box" id="modal-box"></div></div>
 <div id="toast" class="toast hidden"></div>
+<div id="save-menu" class="menu hidden" role="menu"></div>
 <div id="update-bar" class="update-bar hidden">Neue Version verfügbar <button id="btn-update" class="primary small">Jetzt aktualisieren</button></div>
 
 <script type="module" src="/static/js/app.js?v={{VERSION}}"></script>

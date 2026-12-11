@@ -19,6 +19,19 @@ Sie greift über die Immich-API auf deine Bibliothek zu. Das **Original bleibt i
 - **Zuschneiden & Ausrichten:** freies und festes Seitenverhältnis, Gerade-Ausrichten mit automatischer Begrenzung, 90°-Drehen, Spiegeln
 - Vorher/Nachher, Verlauf mit Rückgängig/Wiederholen, Vorgaben (eigene speichern), Einstellungen kopieren/einfügen, Histogramm mit Clipping-Anzeige
 - Automatische Entwürfe: Ungespeicherte Änderungen bleiben erhalten, auch nach einem Neustart.
+- **Auto-Tonwert** misst das Bild (Helligkeit, Lichter-/Tiefen-Clipping, Kontrastumfang, Dunst,
+  Farbigkeit) an einer kleinen Vorschau und stellt die Regler gezielt ein. Nacht- und
+  Low-Key-Aufnahmen werden erkannt und bleiben dunkel, statt flau aufgehellt zu werden.
+- **Schnelles Durchblättern:** Das nächste Foto (in Blätterrichtung) wird schon im Hintergrund
+  vorgeladen. Am Rechner lädt der Browser die Vorschau komplett vor, am Handy bereitet nur der
+  Server sie vor (spart mobile Daten). Einstellbar unter ⚙ Einstellungen.
+
+## Einstellungen
+
+Über das **Zahnrad** oben rechts (oder „Einstellungen …“ im Speichern-Menü): Exportformat
+(JPEG/16-Bit-TIFF), JPEG-Qualität, ob neue Versionen standardmäßig mit dem Original gestapelt
+werden, und das Vorladen (Automatisch / Komplett im Browser / Nur Server / Aus).
+Die Einstellungen werden im Browser gespeichert.
 
 ## So wird gespeichert
 
@@ -33,12 +46,14 @@ Sie greift über die Immich-API auf deine Bibliothek zu. Das **Original bleibt i
 ### Versionen / Duplikat speichern
 
 Ein Foto kann mehrere gespeicherte Versionen haben (z. B. Farbe und Schwarzweiß). Beim Speichern
-einer schon gespeicherten Version wählst du:
+Der Knopf **Speichern** hat einen kleinen Pfeil ▾ mit weiteren Möglichkeiten:
 
-- **Version N aktualisieren** – die neue Datei ersetzt die alte (die alte wandert in den
-  Immich-Papierkorb).
-- **Als Duplikat speichern** – zusätzliche Version; die bisherige bleibt erhalten
-  (Dateiname `…_edit2.jpg`, `…_edit3.jpg`, …).
+- **Speichern** – aktualisiert die gerade bearbeitete Version (die alte Datei wandert in den
+  Immich-Papierkorb) bzw. legt beim ersten Mal Version 1 an.
+- **Als Duplikat speichern** (`Strg+Umschalt+S`) – zusätzliche Version; die bisherige bleibt
+  erhalten (Dateiname `…_edit2.jpg`, `…_edit3.jpg`, …).
+- **Duplikat als eigenständiges Foto / im Stapel speichern** – wie oben, aber mit der jeweils
+  anderen Stapel-Einstellung.
 
 Unter **Versionen** (links bzw. am Handy unter „Vorgaben“) wechselst du zwischen den Versionen;
 jede behält ihre eigenen Regler. „Neue Version vom Original“ beginnt bei den Standardwerten.
@@ -132,6 +147,7 @@ zum Schließen des Browsers (höchstens 12 Stunden). „Abmelden“ steht oben r
 | `Z` / Doppelklick | Einpassen ↔ 1:1 |
 | `←` / `→` | Vorheriges / nächstes Foto |
 | `Strg+S` | In Immich speichern |
+| `Strg+Umschalt+S` | Als Duplikat speichern |
 | `Strg+Umschalt+C / V` | Einstellungen kopieren / einfügen |
 | `G` | Bibliothek |
 

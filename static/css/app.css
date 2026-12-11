@@ -319,3 +319,27 @@ body.mobile[data-view=develop] #btn-install { display: none; }
 #versions li a.x { text-decoration: none; color: var(--accent2); }
 .save-mode { display: flex; flex-direction: column; gap: 10px; border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; }
 .save-mode .muted { font-size: 12px; }
+
+/* ---------- split save button + menu ---------- */
+.split { display: inline-flex; }
+.split #btn-save { border-radius: 4px 0 0 4px; }
+.split .caret { border-radius: 0 4px 4px 0; padding: 0 6px; border-left: 1px solid rgba(255,255,255,.35); display: inline-flex; align-items: center; background: linear-gradient(100deg, #3fa0ff, #28beff); }
+.split .caret svg { width: 16px; height: 16px; stroke-width: 2.2; }
+.split button.busy .lbl::before { content: ''; display: inline-block; width: 11px; height: 11px; margin-right: 6px; border-radius: 50%; border: 2px solid rgba(255,255,255,.45); border-top-color: #fff; animation: spin .8s linear infinite; vertical-align: -1px; }
+.menu { position: fixed; z-index: 58; min-width: 250px; max-width: 92vw; background: var(--bg2); border: 1px solid var(--line); border-radius: 8px; padding: 6px; box-shadow: 0 8px 30px rgba(0,0,0,.55); }
+.menu button { display: block; width: 100%; text-align: left; background: transparent; border: none; border-radius: 5px; padding: 8px 10px; }
+.menu button:hover, .menu button:focus-visible { background: var(--sel); outline: none; }
+.menu button small { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; }
+.menu hr { border: none; border-top: 1px solid var(--line); margin: 5px 4px; }
+#btn-settings { margin-left: 4px; color: var(--muted); }
+#btn-settings:hover { color: var(--fg); }
+#btn-settings svg { width: 19px; height: 19px; }
+#btn-install:not(.hidden) ~ #btn-settings { margin-left: 0; }
+body.mobile[data-view=develop] #btn-settings { display: none; }
+body.mobile .split #btn-save { border-radius: 18px 0 0 18px; padding: 7px 10px 7px 14px; margin-left: 6px; }
+body.mobile .split .caret { border-radius: 0 18px 18px 0; padding: 0 9px 0 7px; }
+.settings h4 { margin: 16px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); }
+.settings .field { display: flex; align-items: center; gap: 10px; margin: 8px 0; }
+.settings .field > span:first-child { width: 110px; flex: none; }
+.settings .field input[type=range] { flex: 1; }
+.settings .save-mode { margin-top: 6px; }

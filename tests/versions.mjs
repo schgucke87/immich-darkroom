@@ -14,14 +14,17 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
 const S = (f, a) => page.evaluate(f, a);
 const state = async () => (await fetch(mock + '/mock/state', { headers: { 'x-api-key': 'test-key' } })).json();
 const ready = () => page.waitForFunction(() => window.__darkroom.px && window.__darkroom.recipe && !window.__darkroom.saving, null, { timeout: 60000 });
-async function save(mode, stackMode = 'stack') {
-  await page.locator('#btn-save').click();
-  await page.waitForSelector('#modal:not(.hidden)');
-  if (mode) await page.locator(`#modal input[value=${mode}]`).check();
-  await page.locator(`#modal input[value=${stackMode}]`).check();
-  await page.screenshot({ path: `${out}/save-${mode || 'new'}.png` });
-  await page.locator('#modal button.primary').click();
-  await page.waitForSelector('#modal.hidden', { state: 'attached', timeout: 90000 });
+// mode: null = main button; otherwise the menu entry with this label
+async function save(item) {
+  if (!item) await page.locator('#btn-save').click();
+  else {
+    await page.locator('#btn-save-more').click();
+    await page.waitForSelector('#save-menu:not(.hidden)');
+    await page.screenshot({ path: `${out}/menu-${item.replace(/\W+/g, '_')}.png` });
+    await page.locator('#save-menu button', { hasText: item }).first().click();
+  }
+  await page.waitForFunction(() => !window.__darkroom.saving && /gespeichert/i.test(document.querySelector('#toast').textContent), null, { timeout: 90000 });
+  await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
   await page.waitForTimeout(300);
 }
 const preset = (n) => page.locator('#presets li', { hasText: n }).click();
@@ -40,7 +43,7 @@ ok(meta.versions?.length === 1 && meta.versions[0].n === 1, 'first save -> versi
 const v1 = meta.versions[0].editId;
 
 await preset('Schwarzweiß');
-await save('duplicate');
+await save('Als Duplikat speichern');
 st = await state();
 meta = st.meta[`${orig}:darkroom`];
 ok(meta.versions.length === 2 && meta.versions[1].n === 2, 'duplicate -> version 2 added');
@@ -56,7 +59,7 @@ await page.screenshot({ path: `${out}/versions.png` });
 await page.locator('#versions li', { hasText: 'Version 1' }).click();
 ok(await S(() => window.__darkroom.recipe.saturation) !== -100 && await S((v) => window.__darkroom.target === v, v1), 'version 1 loaded with its own settings');
 await S(() => { const s = window.__darkroom; s.recipe.exposure = 0.42; });
-await save('replace');
+await save();
 st = await state();
 meta = st.meta[`${orig}:darkroom`];
 const nv1 = meta.versions.find((v) => v.n === 1);
@@ -94,7 +97,7 @@ ok(!names.includes('IMG_0001.CR2') && names.some((n) => n.startsWith('IMG_0001_e
 const phone = await page.locator('.cell[title="PHONE_0003.jpg"]').getAttribute('data-id');
 await page.goto(`${base}/#/edit/${phone}`); await ready();
 await preset('Kräftig');
-await save(null, 'loose');
+await save('Als eigenständiges Foto speichern');
 st = await state();
 meta = st.meta[`${phone}:darkroom`];
 const p1 = meta.versions[0].editId;
@@ -103,20 +106,23 @@ names = await libNames();
 ok(names.includes('PHONE_0003.jpg') && names.includes('PHONE_0003_edit.jpg'), 'library shows original and separate edit');
 await page.goto(`${base}/#/edit/${phone}`); await ready();
 await preset('Schwarzweiß');
-await save('duplicate', 'stack');
+await page.locator('#versions li', { hasText: 'Neue Version' }).click();
+await preset('Schwarzweiß');
+await save();
 st = await state();
 const p2 = st.meta[`${phone}:darkroom`].versions[1].editId;
 let ps = Object.values(st.stacks).find((x) => x.assets.includes(phone));
 ok(ps && ps.primaryAssetId === p2 && !ps.assets.includes(p1), 'stacked duplicate: stack [v2, original], separate v1 stays out');
 await page.reload(); await ready();
 ok(await S((v) => window.__darkroom.target === v, p2), 'editing v2');
-await save('replace', 'loose');
+await save('Duplikat als eigenständiges Foto');
 st = await state();
 meta = st.meta[`${phone}:darkroom`];
 ps = Object.values(st.stacks).find((x) => x.assets.includes(phone));
-ok(!ps && meta.versions.every((v) => v.stacked === false) && st.assets[p2].isTrashed, 'top version replaced unstacked -> stack dissolved');
+const p3 = meta.versions[2]?.editId;
+ok(meta.versions.length === 3 && meta.versions[2].stacked === false && ps && ps.primaryAssetId === p2 && !ps.assets.includes(p3), 'unstacked duplicate of v2 stays out of the stack');
 names = await libNames();
-ok(['PHONE_0003.jpg', 'PHONE_0003_edit.jpg', 'PHONE_0003_edit2.jpg'].every((n) => names.includes(n)), 'library shows all three separately');
+ok(!names.includes('PHONE_0003.jpg') && ['PHONE_0003_edit.jpg', 'PHONE_0003_edit3.jpg'].every((n) => names.includes(n)) && names.some((n) => n.startsWith('PHONE_0003_edit2.jpg ▤')), 'library: stack shown once, separate versions next to it');
 await page.screenshot({ path: `${out}/library.png` });
 
 ok(!errs.length, 'no page errors ' + errs.join('; '));

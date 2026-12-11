@@ -444,6 +444,37 @@ async def proxy(asset_id: str, size: int = 0):
     return Response(data, media_type="application/octet-stream", headers={"Cache-Control": "no-store"})
 
 
+_prefetch_tasks: set = set()
+
+
+@app.post("/api/prefetch/{asset_id}")
+async def prefetch(asset_id: str, size: int = 0):
+    """Prepare the next photo in the background (download, decode, preview)
+    so that switching to it is quick. Returns immediately."""
+    size = PROXY_SIZE if size <= 0 else max(512, min(PROXY_SIZE, round(size / 256) * 256))
+    if asset_id in _mem and size in _mem[asset_id]._proxy:
+        return {"ok": True, "ready": True}
+
+    async def work():
+        try:
+            target = asset_id
+            meta = await immich.get_metadata(asset_id, META_KEY) or {}
+            if meta.get("sourceId"):  # a saved edit opens its original
+                src = await immich.asset(meta["sourceId"])
+                if not src.get("isTrashed"):
+                    target = meta["sourceId"]
+            ld = await load(target)
+            await run_in_threadpool(ld.proxy_payload, size)
+            log.info("prefetched %s", target)
+        except Exception as e:  # only a hint, never an error for the user
+            log.info("prefetch %s failed: %s", asset_id, e)
+
+    t = asyncio.create_task(work())
+    _prefetch_tasks.add(t)
+    t.add_done_callback(_prefetch_tasks.discard)
+    return {"ok": True, "ready": False}
+
+
 @app.post("/api/tile/{asset_id}")
 async def tile(asset_id: str, body: dict = Body(...)):
     """Render part of the output at (close to) full resolution - used for the

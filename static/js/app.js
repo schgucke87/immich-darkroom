@@ -182,7 +182,7 @@ function cell(a) {
     h('img', { src: `/api/thumb/${a.id}`, loading: 'lazy', alt: '' }),
     h('div', { class: 'tags' }, a.raw ? h('span', { class: 'tag raw' }, 'RAW') : null, a.stack ? h('span', { class: 'tag' }, `▤ ${a.stack}`) : null),
     a.favorite ? h('span', { class: 'fav' }, '★') : null);
-  c.addEventListener('click', () => { location.hash = `#/edit/${a.id}`; });
+  c.addEventListener('click', () => { S.navDir = 1; S.openedVia = null; location.hash = `#/edit/${a.id}`; });
   return c;
 }
 
@@ -200,10 +200,12 @@ async function openAsset(id) {
   stageMsg('<span class="spinner"></span>Foto wird geladen…');
   const ctx = (S.openToken = Symbol());
   try {
-    let info = await api(`/api/asset/${id}`);
+    const ready = takePrefetched(id);
+    let info = (ready && await ready.info) || await api(`/api/asset/${id}`);
     if (info.redirect) {
       toast('Das ist eine gespeicherte Bearbeitung – das Original wird mit dieser Version geöffnet.');
       S.pendingVersion = info.version;
+      S.openedVia = id;
       location.replace(`#/edit/${info.redirect}`);
       return;
     }
@@ -217,9 +219,12 @@ async function openAsset(id) {
       h('span', {}, [ex.focalLength ? `${Math.round(ex.focalLength)} mm` : '', ex.fNumber ? `f/${ex.fNumber}` : '', ex.exposureTime ? `${ex.exposureTime}s` : '', ex.iso ? `ISO ${ex.iso}` : ''].filter(Boolean).join(' · ')),
     );
     stageMsg(`<span class="spinner"></span>${info.asset.raw ? 'RAW wird entwickelt…' : 'Bild wird geladen…'}`);
-    const r = await authFetch(`/api/proxy/${id}${S.mobile ? '?size=1280' : ''}`);
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
-    const buf = await r.arrayBuffer();
+    let buf = ready && await ready.buf;
+    if (!buf) {
+      const r = await authFetch(proxyUrl(id));
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+      buf = await r.arrayBuffer();
+    }
     if (ctx !== S.openToken) return;
     const px = parseProxy(buf);
     S.px = px; S.mode = px.mode;
@@ -246,6 +251,7 @@ async function openAsset(id) {
     stageMsg(null);
     layout(); draw();
     if (note) toast(note);
+    setTimeout(() => { if (S.id === id) prefetchNext(); }, 500);
   } catch (e) {
     stageMsg('Fehler: ' + e.message);
   }
@@ -255,6 +261,40 @@ function targetVersion() { return S.info?.versions?.find((v) => v.editId === S.t
 function nextVersionNo() { return Math.max(0, ...(S.info?.versions || []).map((v) => v.n || 1)) + 1; }
 const fmtDate = (d) => new Date(d).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' });
 
+// ---------------------------------------------------------------- prefetch the next photo
+const pre = new Map(); // asset id -> { t, info: Promise, buf: Promise<ArrayBuffer|null> }
+function proxyUrl(id) { return `/api/proxy/${id}${S.mobile ? '?size=1280' : ''}`; }
+function prefetchMode() { return settings.prefetch === 'auto' ? (S.mobile ? 'server' : 'full') : settings.prefetch; }
+function takePrefetched(id) {
+  const e = pre.get(id);
+  pre.delete(id);
+  return e && Date.now() - e.t < 3 * 60 * 1000 ? e : null;
+}
+function prefetchAsset(id, follow = true) {
+  if (pre.has(id) || id === S.id) return;
+  const e = { t: Date.now() };
+  pre.set(id, e);
+  e.info = api(`/api/asset/${id}`).catch(() => null);
+  e.buf = e.info.then(async (inf) => {
+    if (!inf) return null;
+    if (inf.redirect) { pre.delete(id); if (follow) prefetchAsset(inf.redirect, false); return null; }
+    const r = await authFetch(proxyUrl(id));
+    return r.ok ? r.arrayBuffer() : null;
+  }).catch(() => null);
+  while (pre.size > 3) pre.delete(pre.keys().next().value);
+}
+function prefetchNext() {
+  const mode = prefetchMode();
+  if (mode === 'off' || S.view !== 'develop') return;
+  const items = S.lib.items;
+  const i = items.findIndex((a) => a.id === S.id || a.id === S.openedVia);
+  const next = i >= 0 ? items[i + (S.navDir || 1)] : null;
+  if (!next) return;
+  if (mode === 'server') {
+    authFetch(`/api/prefetch/${next.id}${S.mobile ? '?size=1280' : ''}`, { method: 'POST' }).catch(() => {});
+  } else prefetchAsset(next.id);
+}
+
 function updateSaveInfo() {
   const v = targetVersion();
   $('#save-info').innerHTML = v
@@ -262,6 +302,7 @@ function updateSaveInfo() {
     : S.info?.versions?.length
       ? `Neue Version – wird als Version ${nextVersionNo()} gespeichert. Das Original bleibt unverändert.`
       : 'Noch nicht gespeichert. Das Original bleibt immer unverändert.';
+  updateSaveButton();
   const name = S.info?.asset?.name || '';
   $('#file-name').textContent = v && S.info.versions.length > 1 ? `${name} · ${v.name}` : name;
 }
@@ -604,9 +645,9 @@ stage.addEventListener('dblclick', (e) => {
 stage.addEventListener('contextmenu', (e) => { if (S.lastTouch && performance.now() - S.lastTouch < 1500) e.preventDefault(); });
 function neighbour(dir) {
   const items = S.lib.items;
-  const i = items.findIndex((a) => a.id === S.id);
+  const i = items.findIndex((a) => a.id === S.id || a.id === S.openedVia);
   const j = i + dir;
-  if (i >= 0 && j >= 0 && j < items.length) location.hash = `#/edit/${items[j].id}`;
+  if (i >= 0 && j >= 0 && j < items.length) { S.navDir = dir; S.openedVia = null; location.hash = `#/edit/${items[j].id}`; }
   else if (i >= 0) toast(dir > 0 ? 'Letztes Foto der Liste.' : 'Erstes Foto der Liste.', { ms: 1500 });
 }
 function toggleZoom(e) {
@@ -1060,23 +1101,102 @@ function autoWB() {
   Object.assign(S.recipe, wbFromNeutral(acc.map((a) => a / n)));
   refreshControls(); draw(); commit('Weißabgleich (Auto)');
 }
+/**
+ * Auto tone: tunes the sliders by measuring the real result. A small version
+ * of the photo is rendered with the full pipeline (GPU) and its histogram is
+ * analysed after each step, so every slider is set against what you will
+ * actually see: brightness, clipped highlights, blocked shadows, white/black
+ * point, contrast, haze and colourfulness.
+ */
+function measure(rec) {
+  const { data } = R.readSmall(rec, S.mode, 192);
+  const n = data.length / 4;
+  const L = new Float32Array(n);
+  let logSum = 0, chroma = 0, hi = 0, lo = 0;
+  for (let k = 0, i = 0; k < n; k++, i += 4) {
+    const r = data[i] / 255, g = data[i + 1] / 255, b = data[i + 2] / 255;
+    const y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    L[k] = y;
+    logSum += Math.log(y + 0.02);
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    chroma += mx - mn;
+    if (y >= 0.985) hi++; // luminance: saturated colours are not "blown out"
+    if (mx <= 0.006) lo++;
+  }
+  L.sort();
+  const q = (p) => L[Math.min(n - 1, Math.max(0, Math.floor(p * n)))];
+  return { q, key: Math.exp(logSum / n) - 0.02, chroma: chroma / n, clipHi: hi / n, clipLo: lo / n };
+}
+/** smallest |value| in [0, end] (end may be negative) for which ok() holds; bisection */
+function findValue(rec, key, end, ok, steps = 7) {
+  rec[key] = 0;
+  if (ok(measure(rec))) return 0;
+  rec[key] = end;
+  if (!ok(measure(rec))) return end;
+  let a = 0, b = end;
+  for (let i = 0; i < steps; i++) {
+    const m = (a + b) / 2;
+    rec[key] = m;
+    if (ok(measure(rec))) b = m; else a = m;
+  }
+  return b;
+}
 function autoTone() {
-  const m = wbMult(S.recipe.temp, S.recipe.tint);
-  const ys = sampleStats().map((c) => 0.2627 * c[0] * m[0] + 0.678 * c[1] * m[1] + 0.0593 * c[2] * m[2]).sort((a, b) => a - b);
-  const q = (p) => Math.max(1e-6, ys[Math.min(ys.length - 1, Math.floor(ys.length * p))]);
-  const raw = S.mode === 'raw';
-  const target = raw ? 0.12 : 0.16;
-  const ev = clamp(Math.log2(target / q(0.5)), -3, 4);
-  const k = 2 ** ev;
-  const p99 = q(0.995) * k, p05 = q(0.05) * k;
-  const r = S.recipe;
-  r.exposure = Math.round(ev * 100) / 100;
-  r.highlights = -Math.round(clamp((Math.log2(p99 / 0.18) - (raw ? 2.0 : 2.3)) * 35, 0, 80));
-  r.shadows = Math.round(clamp(Math.log2(0.012 / p05) * 12, 0, 60));
-  r.whites = 0; r.blacks = 0;
-  if (r.contrast === 0) r.contrast = raw ? 10 : 0;
-  if (r.vibrance === 0 && raw) r.vibrance = 10;
+  if (!S.px) return;
+  const t0 = performance.now();
+  const rec = clone(S.recipe);
+  Object.assign(rec, { exposure: 0, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0, dehaze: 0, vibrance: 0 });
+  const round = (v, d = 0) => Math.round(v * 10 ** d) / 10 ** d;
+
+  // 1. brightness: geometric mean of the result to a pleasant mid level.
+  //    Dark scenes with a few bright parts (night, stage, sunset) are meant to
+  //    be dark: they get a lower target and gentler shadow lifting.
+  const base = measure(rec);
+  const ratio = base.q(0.98) / (base.q(0.5) + 0.01);
+  const night = base.key < 0.08 && ratio > 3;
+  const lowKey = !night && ratio > 3.5;
+  const target = night ? 0.13 : lowKey ? 0.27 : 0.35;
+  const maxShadows = night ? 15 : lowKey ? 45 : 70;
+  const expoFor = (tgt) => {
+    let a = -2.5, b = night ? 1.5 : 3;
+    for (let i = 0; i < 12; i++) { rec.exposure = (a + b) / 2; if (measure(rec).key < tgt) a = rec.exposure; else b = rec.exposure; }
+    return round((a + b) / 2, 2);
+  };
+  rec.exposure = expoFor(target);
+
+  // 2. highlights: recover until hardly anything is clipped
+  rec.highlights = Math.round(findValue(rec, 'highlights', -90, (m) => m.clipHi < 0.003 && m.q(0.995) < 0.97));
+  // 3. shadows: open up blocked shadows (max +70)
+  rec.shadows = Math.round(findValue(rec, 'shadows', maxShadows, (m) => m.q(0.08) >= (night ? 0.03 : 0.085)));
+  // brightness again after highlights/shadows
+  const tmp = rec.exposure;
+  rec.exposure = round(clamp(expoFor(target), tmp - 1, tmp + 1), 2);
+
+  // 4. white point: bright end near white without new clipping
+  let m = measure(rec);
+  if (m.q(0.998) < 0.9) rec.whites = Math.round(findValue(rec, 'whites', 60, (x) => x.q(0.998) >= 0.93 || x.clipHi > 0.003));
+  else if (m.clipHi > 0.004) rec.whites = Math.round(findValue(rec, 'whites', -60, (x) => x.clipHi <= 0.003));
+  // 5. black point: true blacks, but don't crush
+  m = measure(rec);
+  if (!night && m.q(0.003) > 0.05) rec.blacks = Math.round(findValue(rec, 'blacks', -40, (x) => x.q(0.003) <= 0.035 || x.clipLo > 0.004));
+  else if (m.clipLo > 0.01) rec.blacks = Math.round(findValue(rec, 'blacks', 50, (x) => x.clipLo <= 0.006));
+
+  // 6. contrast from the spread of mid tones; 7. haze; 8. colourfulness
+  m = measure(rec);
+  const spread = m.q(0.75) - m.q(0.25);
+  rec.contrast = spread < 0.24 ? Math.round(clamp((0.3 - spread) * 220, 0, 35)) : spread > 0.45 ? -Math.round(clamp((spread - 0.45) * 150, 0, 20)) : (S.mode === 'raw' ? 8 : 0);
+  m = measure(rec);
+  if (m.q(0.02) > 0.1 && m.chroma < 0.16) rec.dehaze = Math.round(clamp((m.q(0.02) - 0.08) * 160, 0, 25));
+  m = measure(rec);
+  rec.vibrance = night ? 8 : m.chroma < 0.07 ? 25 : m.chroma < 0.13 ? 18 : m.chroma < 0.2 ? 10 : 3;
+  S.autoScene = night ? 'night' : lowKey ? 'lowkey' : 'normal';
+
+  Object.assign(S.recipe, {
+    exposure: rec.exposure, contrast: rec.contrast, highlights: rec.highlights, shadows: rec.shadows,
+    whites: rec.whites, blacks: rec.blacks, dehaze: rec.dehaze, vibrance: rec.vibrance,
+  });
   refreshControls(); draw(); commit('Auto-Tonwert');
+  S.autoMs = Math.round(performance.now() - t0);
 }
 
 // ---------------------------------------------------------------- crop / rotate
@@ -1354,70 +1474,128 @@ function modal(content) {
   box.append(...content);
   m.classList.remove('hidden');
 }
-$('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal' && !S.saving) modal(null); });
+$('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') modal(null); });
 
-function saveDialog() {
-  if (!S.recipe || S.saving) return;
-  if (S.tool === 'crop') setTool(null);
+// ---------------------------------------------------------------- settings (per device)
+const settings = (() => {
+  const d = { format: 'jpeg', quality: 95, stack: true, prefetch: 'auto' };
+  try { Object.assign(d, JSON.parse(localStorage.getItem('darkroom-settings') || '{}')); } catch { /* defaults */ }
+  if (localStorage.getItem('darkroom-q')) d.quality = +localStorage.getItem('darkroom-q');
+  if (localStorage.getItem('darkroom-fmt')) d.format = localStorage.getItem('darkroom-fmt');
+  if (localStorage.getItem('darkroom-stack')) d.stack = localStorage.getItem('darkroom-stack') !== '0';
+  ['darkroom-q', 'darkroom-fmt', 'darkroom-stack'].forEach((k) => localStorage.removeItem(k));
+  return d;
+})();
+function storeSettings() { localStorage.setItem('darkroom-settings', JSON.stringify(settings)); }
+
+function openSettings() {
+  closeSaveMenu();
   const fmt = h('select', {}, h('option', { value: 'jpeg' }, 'JPEG (sRGB)'), h('option', { value: 'tiff' }, 'TIFF 16 Bit (sRGB)'));
-  const q = h('input', { type: 'range', min: 60, max: 100, value: localStorage.getItem('darkroom-q') || 95 });
-  const ql = h('span', {}, q.value);
-  q.addEventListener('input', () => { ql.textContent = q.value; });
-  const cur = targetVersion();
-  const nNew = nextVersionNo();
-  const optUpd = h('input', { type: 'radio', name: 'savemode', value: 'replace', checked: true });
-  const optDup = h('input', { type: 'radio', name: 'savemode', value: 'duplicate' });
-  const modeBox = cur
-    ? h('div', { class: 'field save-mode' },
-      h('label', { class: 'check' }, optUpd, h('span', {}, h('b', {}, `${cur.name} aktualisieren`), h('br'), h('span', { class: 'muted' }, 'Die bisherige Datei dieser Version wandert in den Immich-Papierkorb.'))),
-      h('label', { class: 'check' }, optDup, h('span', {}, h('b', {}, `Als Duplikat speichern (Version ${nNew})`), h('br'), h('span', { class: 'muted' }, `${cur.name} bleibt erhalten – z. B. für eine Schwarzweiß- und eine Farbversion.`))))
-    : h('div', { class: 'field hint' }, S.info?.versions?.length ? `Wird als zusätzliche Version ${nNew} gespeichert; die vorhandenen Versionen bleiben erhalten.` : '');
-  const stackPref = localStorage.getItem('darkroom-stack') !== '0';
-  const optStack = h('input', { type: 'radio', name: 'stackmode', value: 'stack', checked: stackPref });
-  const optLoose = h('input', { type: 'radio', name: 'stackmode', value: 'loose', checked: !stackPref });
-  const stackBox = h('div', { class: 'field save-mode' },
-    h('label', { class: 'check' }, optStack, h('span', {}, h('b', {}, 'Mit dem Original stapeln'), h('br'), h('span', { class: 'muted' }, 'In Immich ein Stapel: die Bearbeitung oben, das Original darunter.'))),
-    h('label', { class: 'check' }, optLoose, h('span', {}, h('b', {}, 'Als eigenständiges Foto (nicht stapeln)'), h('br'), h('span', { class: 'muted' }, 'Erscheint in Immich als zweites Foto neben dem Original. Die Regler bleiben trotzdem in Darkroom gespeichert.'))));
-  fmt.value = localStorage.getItem('darkroom-fmt') || 'jpeg';
-  const qrow = h('div', { class: 'field row gap' }, h('span', { style: 'width:70px' }, 'Qualität'), q, ql);
+  fmt.value = settings.format;
+  const q = h('input', { type: 'range', min: 60, max: 100, value: settings.quality });
+  const ql = h('span', { style: 'width:28px;text-align:right' }, String(settings.quality));
+  const qrow = h('div', { class: 'field' }, h('span', {}, 'JPEG-Qualität'), q, ql);
   const syncQ = () => qrow.classList.toggle('hidden', fmt.value !== 'jpeg');
-  fmt.addEventListener('change', syncQ); syncQ();
-  const go = h('button', { class: 'primary' }, 'Speichern');
-  const cancel = h('button', { onclick: () => modal(null) }, 'Abbrechen');
-  const status = h('div', { class: 'hint' });
-  go.addEventListener('click', async () => {
-    localStorage.setItem('darkroom-q', q.value);
-    localStorage.setItem('darkroom-fmt', fmt.value);
-    S.saving = true; go.disabled = true; cancel.disabled = true;
-    status.innerHTML = '<span class="spinner"></span> Wird in voller Auflösung entwickelt und hochgeladen…';
-    try {
-      const mode = cur && optUpd.checked ? 'replace' : 'duplicate';
-      localStorage.setItem('darkroom-stack', optStack.checked ? '1' : '0');
-      const res = await api(`/api/export/${S.id}`, { method: 'POST', json: { recipe: S.recipe, format: fmt.value, quality: +q.value, mode, editId: S.target, stack: optStack.checked } });
-      S.lib.stale = true;
+  const st = h('input', { type: 'radio', name: 'set-stack', checked: settings.stack });
+  const lo = h('input', { type: 'radio', name: 'set-stack', checked: !settings.stack });
+  const pf = h('select', {},
+    h('option', { value: 'auto' }, 'Automatisch (Handy: nur Server vorbereiten)'),
+    h('option', { value: 'full' }, 'Komplett vorab laden'),
+    h('option', { value: 'server' }, 'Nur auf dem Server vorbereiten'),
+    h('option', { value: 'off' }, 'Aus'));
+  pf.value = settings.prefetch;
+  const apply = () => {
+    Object.assign(settings, { format: fmt.value, quality: +q.value, stack: st.checked, prefetch: pf.value });
+    ql.textContent = q.value; syncQ(); storeSettings();
+  };
+  [fmt, q, st, lo, pf].forEach((x) => x.addEventListener(x === q ? 'input' : 'change', apply));
+  syncQ();
+  modal([
+    h('h3', {}, 'Einstellungen'),
+    h('div', { class: 'settings' },
+      h('h4', {}, 'Speichern'),
+      h('div', { class: 'field' }, h('span', {}, 'Format'), fmt),
+      qrow,
+      h('div', { class: 'save-mode' },
+        h('label', { class: 'check' }, st, h('span', {}, h('b', {}, 'Mit dem Original stapeln'), h('br'), h('span', { class: 'muted' }, 'Bearbeitung oben, Original darunter (Standard).'))),
+        h('label', { class: 'check' }, lo, h('span', {}, h('b', {}, 'Als eigenständiges Foto'), h('br'), h('span', { class: 'muted' }, 'Zweites Foto neben dem Original, ohne Stapel.')))),
+      h('h4', {}, 'Durchblättern'),
+      h('div', { class: 'field' }, h('span', {}, 'Nächstes Foto'), pf),
+      h('div', { class: 'hint' }, 'Beim Wechseln zum nächsten Foto wird es schon im Voraus vorbereitet. „Komplett“ lädt auch die Vorschau herunter (ca. 5–20 MB pro Foto) und ist am schnellsten.'),
+      h('div', { class: 'hint' }, `Darkroom-Version ${updates.version || '?'} · Einstellungen gelten für dieses Gerät.`)),
+    h('div', { class: 'actions' }, h('button', { class: 'primary', onclick: () => modal(null) }, 'Fertig')),
+  ]);
+}
+$('#btn-settings').addEventListener('click', openSettings);
+
+// ---------------------------------------------------------------- save (split button)
+function saveChoices() {
+  const cur = targetVersion();
+  const n = nextVersionNo();
+  const stackTxt = (on) => (on ? 'gestapelt' : 'eigenständig');
+  const main = cur
+    ? { mode: 'replace', stack: cur.stacked !== false, label: 'Speichern', sub: `${cur.name} aktualisieren (${stackTxt(cur.stacked !== false)})` }
+    : { mode: 'duplicate', stack: settings.stack, label: 'Speichern', sub: `${S.info?.versions?.length ? `Als Version ${n}` : 'Bearbeitung'} speichern (${stackTxt(settings.stack)})` };
+  const list = [main];
+  if (cur) list.push({ mode: 'duplicate', stack: settings.stack, label: 'Als Duplikat speichern', sub: `Neue Version ${n} (${stackTxt(settings.stack)}), ${cur.name} bleibt erhalten` });
+  list.push(settings.stack
+    ? { mode: 'duplicate', stack: false, label: cur ? 'Duplikat als eigenständiges Foto' : 'Als eigenständiges Foto speichern', sub: 'Nicht stapeln – zweites Foto neben dem Original' }
+    : { mode: 'duplicate', stack: true, label: cur ? 'Duplikat im Stapel speichern' : 'Mit dem Original stapeln', sub: 'Bearbeitung oben, Original darunter' });
+  return list;
+}
+function closeSaveMenu() { $('#save-menu').classList.add('hidden'); }
+function openSaveMenu() {
+  if (!S.recipe || S.saving) return;
+  const menu = $('#save-menu');
+  menu.innerHTML = '';
+  for (const c of saveChoices()) menu.append(h('button', { role: 'menuitem', onclick: () => doSave(c) }, c.label, h('small', {}, c.sub)));
+  menu.append(h('hr'), h('button', { role: 'menuitem', onclick: openSettings }, 'Einstellungen …', h('small', {}, `${settings.format === 'tiff' ? 'TIFF 16 Bit' : `JPEG, Qualität ${settings.quality}`}`)));
+  menu.classList.remove('hidden');
+  const r = $('#save-split').getBoundingClientRect();
+  menu.style.top = `${r.bottom + 6}px`;
+  menu.style.left = `${Math.max(8, Math.min(window.innerWidth - menu.offsetWidth - 8, r.right - menu.offsetWidth))}px`;
+  menu.querySelector('button').focus();
+}
+document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#save-menu, #btn-save-more')) closeSaveMenu(); });
+$('#btn-save-more').addEventListener('click', () => ($('#save-menu').classList.contains('hidden') ? openSaveMenu() : closeSaveMenu()));
+$('#btn-save').addEventListener('click', () => doSave(saveChoices()[0]));
+function updateSaveButton() {
+  if (!S.info) return;
+  $('#btn-save').title = `${saveChoices()[0].sub} (Strg+S)`;
+}
+
+async function doSave({ mode, stack }) {
+  if (!S.recipe || S.saving || !S.px) return;
+  closeSaveMenu();
+  if (S.tool === 'crop') setTool(null);
+  S.saving = true;
+  const btns = [$('#btn-save'), $('#btn-save-more')];
+  btns.forEach((b) => { b.disabled = true; });
+  $('#btn-save').classList.add('busy');
+  $('#btn-save .lbl').textContent = 'Speichert…';
+  toast('<span class="spinner"></span> Wird in voller Auflösung entwickelt und hochgeladen…', { html: true, ms: 600000 });
+  const id = S.id;
+  try {
+    const res = await api(`/api/export/${id}`, { method: 'POST', json: { recipe: S.recipe, format: settings.format, quality: settings.quality, mode, editId: S.target, stack } });
+    S.lib.stale = true;
+    pre.delete(id);
+    if (S.id === id) {
       S.info.versions = res.versions; S.info.editId = res.editId; S.target = res.editId; S.info.draft = null;
       renderVersions();
-      modal(null);
-      const link = S.status?.publicUrl ? ` · <a href="${S.status.publicUrl}/photos/${res.editId}" target="_blank" rel="noopener">In Immich öffnen</a>` : '';
-      toast(`Version ${res.version} gespeichert (${res.width}×${res.height}, ${res.seconds}s)${link}${res.warnings?.length ? '<br>Hinweise: ' + res.warnings.join('; ') : ''}`, { html: true, ms: 9000 });
-      api(`/api/draft/${S.id}`, { method: 'PUT', json: { recipe: null } }).catch(() => {});
-    } catch (e) {
-      status.textContent = 'Fehler: ' + e.message;
-      go.disabled = false; cancel.disabled = false;
-    } finally { S.saving = false; }
-  });
-  modal([
-    h('h3', {}, 'In Immich speichern'),
-    h('div', { class: 'hint' }, 'Das Original bleibt unverändert. Die Bearbeitung wird als neues Foto hochgeladen; Alben, Favorit und EXIF-Daten werden übernommen.'),
-    h('div', { class: 'field row gap' }, h('span', { style: 'width:70px' }, 'Format'), fmt),
-    qrow,
-    modeBox,
-    stackBox,
-    status,
-    h('div', { class: 'actions' }, cancel, go),
-  ].filter(Boolean));
+    }
+    const link = S.status?.publicUrl ? ` · <a href="${S.status.publicUrl}/photos/${res.editId}" target="_blank" rel="noopener">In Immich öffnen</a>` : '';
+    toast(`Version ${res.version} gespeichert${stack ? '' : ' (eigenständig)'} – ${res.width}×${res.height}, ${res.seconds}s${link}${res.warnings?.length ? '<br>Hinweise: ' + res.warnings.join('; ') : ''}`, { html: true, ms: 9000 });
+    api(`/api/draft/${id}`, { method: 'PUT', json: { recipe: null } }).catch(() => {});
+  } catch (e) {
+    toast('Speichern fehlgeschlagen: ' + e.message, { error: true, ms: 10000 });
+  } finally {
+    S.saving = false;
+    btns.forEach((b) => { b.disabled = false; });
+    $('#btn-save').classList.remove('busy');
+    $('#btn-save .lbl').textContent = 'Speichern';
+    updateSaveButton();
+  }
 }
-$('#btn-save').addEventListener('click', saveDialog);
 $('#btn-logout').addEventListener('click', async () => {
   await fetch('/api/logout', { method: 'POST' }).catch(() => {});
   location.href = '/login';
@@ -1429,14 +1607,15 @@ document.addEventListener('keydown', (e) => {
   const typing = tag === 'INPUT' && document.activeElement.type !== 'range' || tag === 'SELECT' || tag === 'TEXTAREA';
   const mod = e.ctrlKey || e.metaKey;
   if (e.key === 'Escape') {
-    if (!$('#modal').classList.contains('hidden')) { if (!S.saving) modal(null); return; }
+    if (!$('#save-menu').classList.contains('hidden')) { closeSaveMenu(); return; }
+    if (!$('#modal').classList.contains('hidden')) { modal(null); return; }
     if (S.tool === 'crop') { cancelCrop(); return; }
     if (S.tool) { setTool(null); return; }
   }
   if (S.view !== 'develop' || typing) return;
   if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); gotoHistory(S.hIndex + (e.shiftKey ? 1 : -1)); return; }
   if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); gotoHistory(S.hIndex + 1); return; }
-  if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); saveDialog(); return; }
+  if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); const c = saveChoices(); doSave(e.shiftKey && c.length > 2 ? c[1] : c[0]); return; }
   if (mod && e.shiftKey && e.key.toLowerCase() === 'c') { e.preventDefault(); copySettings(); return; }
   if (mod && e.shiftKey && e.key.toLowerCase() === 'v') { e.preventDefault(); pasteSettings(); return; }
   if (mod) return;
