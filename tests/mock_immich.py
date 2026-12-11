@@ -20,7 +20,11 @@ def add_asset(name, data, created="2023-05-01T10:00:00.000Z", fav=False):
     ASSETS[aid] = {"id": aid, "originalFileName": name, "data": data, "type": "IMAGE",
         "checksum": base64.b64encode(hashlib.sha1(data).digest()).decode(), "fileCreatedAt": created,
         "fileModifiedAt": created, "localDateTime": created, "isFavorite": fav, "isTrashed": False,
-        "stackId": None, "albums": set(), "exifInfo": {"make": "Test", "model": "Cam", "description": "", "fileSizeInByte": len(data)}}
+        "stackId": None, "albums": set(), "createdAt": now(),
+        "exifInfo": {"make": "Test", "model": "Cam", "description": "", "fileSizeInByte": len(data),
+                     "dateTimeOriginal": created, "latitude": None, "longitude": None,
+                     # like Immich: phones write a time zone, many cameras do not
+                     "timeZone": "Europe/Berlin" if name.lower().endswith(".jpg") else None}}
     return aid
 
 @app.middleware("http")
@@ -63,7 +67,10 @@ async def search(req: Request):
     if b.get("originalFileName"): items = [a for a in items if b["originalFileName"].lower() in a["originalFileName"].lower()]
     if b.get("albumIds"): items = [a for a in items if set(b["albumIds"]) & {al["id"] for al in ALBUMS.values() if a["id"] in al["assets"]}]
     if b.get("isFavorite"): items = [a for a in items if a["isFavorite"]]
-    items.sort(key=lambda a: a["fileCreatedAt"], reverse=True)
+    if b.get("takenAfter"): items = [a for a in items if a["fileCreatedAt"] >= b["takenAfter"][:19]]
+    if b.get("takenBefore"): items = [a for a in items if a["fileCreatedAt"] <= b["takenBefore"][:19] + "Z"]
+    if b.get("createdAfter"): items = [a for a in items if a["createdAt"] >= b["createdAfter"][:19]]
+    items.sort(key=lambda a: a["fileCreatedAt"], reverse=b.get("order") != "asc")
     page, size = b.get("page", 1), b.get("size", 100)
     chunk = items[(page - 1) * size: page * size]
     return {"albums": {"items": [], "count": 0, "total": 0, "facets": []}, "assets": {"items": [dto(a, with_stack=False) for a in chunk], "count": len(chunk), "total": len(items), "facets": [], "nextPage": str(page + 1) if page * size < len(items) else None, "nextCursor": None}}
@@ -119,6 +126,7 @@ async def update(aid: str, req: Request):
     b = await req.json(); a = get(aid)
     if "description" in b: a["exifInfo"]["description"] = b["description"]
     if "isFavorite" in b: a["isFavorite"] = b["isFavorite"]
+    if "latitude" in b: a["exifInfo"]["latitude"], a["exifInfo"]["longitude"] = b["latitude"], b["longitude"]
     return dto(a)
 
 @app.post("/api/stacks")

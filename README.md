@@ -115,9 +115,29 @@ als zweites Foto neben dem Original; die Regler bleiben trotzdem in Darkroom abr
 (mit Anzahl ▤). Die Immich-Suche liefert keine Stapel-Infos, deshalb liest Darkroom die Stapel
 einmal pro Minute über `GET /stacks` (Berechtigung `stack.read`).
 
+## Geotagging mit Dawarich
+
+Unter **Werkzeuge → Geotagging (Dawarich)** bekommen Fotos (und Videos) ohne Standort die Position,
+die dein [Dawarich](https://dawarich.app)-Server zur Aufnahmezeit aufgezeichnet hat. Voraussetzung:
+`DAWARICH_URL` und `DAWARICH_API_KEY` im Container setzen.
+
+- **Zuordnung:** Liegen vor und nach der Aufnahme Dawarich-Punkte innerhalb des Zeitabstands
+  (Standard 30 Minuten), wird zwischen ihnen interpoliert, sonst der nächste Punkt genommen.
+  Ungenaue Punkte lassen sich ausfiltern.
+- **Zeitzone:** Viele Kameras speichern keine Zeitzone – Immich behandelt die Uhrzeit dann wie
+  UTC. Für solche Fotos gilt die eingestellte Zeitzone (Standard Europe/Berlin, Sommerzeit wird
+  berücksichtigt). Fotos mit Zeitzone (Handys) werden exakt zugeordnet.
+- **Von Hand:** Zeitraum wählen → Liste mit gefundenem Standort (Link zur Karte) → auswählen →
+  „Standorte übernehmen“.
+- **Automatisch:** Alle N Stunden werden neu hochgeladene Fotos ohne Standort geprüft und getaggt
+  („Jetzt ausführen“ startet sofort). Der erste Lauf prüft die Uploads der letzten 30 Tage.
+- Geschrieben wird über die Immich-API (Karte, Orte und Suche funktionieren sofort); die
+  Originaldatei bleibt unverändert. Fotos mit Standort werden nie verändert.
+- Mit Darkroom gespeicherte Bearbeitungen übernehmen den Standort des Originals.
+
 ## Aufräumen: Originale löschen, Bearbeitung behalten
 
-Unter **Aufräumen → Originale mit Bearbeitung** listet Darkroom alle Originale, zu denen eine mit
+Unter **Werkzeuge → Originale mit Bearbeitung** listet Darkroom alle Originale, zu denen eine mit
 Darkroom gespeicherte Bearbeitung existiert, mit Dateigröße und Summe (Filter „Nur RAW-Originale“).
 Ausgewählte Originale wandern in den **Immich-Papierkorb**:
 
@@ -159,6 +179,8 @@ Danach: *Docker → Add Container → Template: immich-darkroom*.
 | `IMMICH_API_KEY` | API-Schlüssel aus Schritt 2 |
 | `IMMICH_PUBLIC_URL` | optional, für „In Immich öffnen“-Links |
 | `APP_USERNAME` | Benutzername für die Anmeldeseite (empfohlen; Groß-/Kleinschreibung egal) |
+| `DAWARICH_URL` | optional: Dawarich-Server für Geotagging, z. B. `http://192.168.1.10:3000` |
+| `DAWARICH_API_KEY` | API-Key aus Dawarich (Konto/Einstellungen) |
 | `APP_PASSWORD` | Passwort für die Anmeldeseite. **Dringend empfohlen**, denn wer die App erreicht, kann mit deinem API-Key arbeiten. Ohne Passwort ist die App offen. |
 | `SESSION_DAYS` | wie lange „Angemeldet bleiben“ gilt (Standard 30, höchstens 400 Tage – mehr speichern Browser nicht) |
 | `PROXY_SIZE` | größte erlaubte lange Kante der Live-Vorschau (Standard 2048; die Größe wählst du in ⚙ Einstellungen) |
@@ -273,7 +295,7 @@ python tests/parity_check.py /tmp/parity                # Vergleich
 
 `tests/mock_immich.py` ist ein kleiner Immich-Ersatz (API v3.4) für End-to-End-Tests
 (`tests/e2e.mjs` am Desktop, `tests/mobile.mjs` mit Handy-Emulation und Touch-Gesten,
-`tests/versions.mjs` für Versionen/Duplikate, `tests/batch.mjs` für Entwürfe/Hintergrund-Speichern/Übertragen, `tests/touch.mjs` für Touch-Gesten im Desktop-Layout).
+`tests/versions.mjs` für Versionen/Duplikate, `tests/batch.mjs` für Entwürfe/Hintergrund-Speichern/Übertragen, `tests/touch.mjs` für Touch-Gesten im Desktop-Layout, `tests/geotag.mjs` mit `tests/mock_dawarich.py` für Geotagging).
 
 ## Grenzen / Ideen für später
 

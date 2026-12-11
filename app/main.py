@@ -28,6 +28,7 @@ from starlette.concurrency import run_in_threadpool
 from . import engine as E
 from .auth import Auth, safe_next, slow_fail
 from .cleanup import Cleanup
+from .geotag import DawarichError, Geotagger
 from .immich import Immich, ImmichError, from_env
 
 log = logging.getLogger("darkroom")
@@ -69,12 +70,15 @@ immich: Immich | None = None
 async def _startup():
     global immich
     immich = from_env()
+    geotag.start()
 
 
 @app.on_event("shutdown")
 async def _shutdown():
     if immich:
         await immich.close()
+    if geotag.dawarich:
+        await geotag.dawarich.close()
 
 
 # ------------------------------------------------------------------ auth
@@ -891,6 +895,10 @@ async def _export(asset_id: str, body: dict, cache: bool = True, draft: dict | N
     await step("copy", immich.copy_asset(asset_id, new_id))
     if a.get("exifInfo", {}).get("description"):
         await step("description", immich.update_asset(new_id, {"description": a["exifInfo"]["description"]}))
+    # location set in Immich (e.g. by geotagging) is not in the original file
+    fx = (fresh_a := await step("asset read", immich.asset(asset_id))) and fresh_a.get("exifInfo") or {}
+    if fx.get("latitude") is not None and fx.get("longitude") is not None:
+        await step("location", immich.update_asset(new_id, {"latitude": fx["latitude"], "longitude": fx["longitude"]}))
 
     # stack: newest stacked version on top, original, other stacked versions and
     # former stack mates below. Versions saved "unstacked" stay separate photos.
@@ -962,6 +970,56 @@ async def cleanup_trash(body: dict = Body(...)):
         _mem.pop(oid, None)
     _stacks_changed()
     return res
+
+
+# ------------------------------------------------------------------ geotagging (Dawarich)
+geotag = Geotagger(lambda: immich, DATA, os.environ.get("DAWARICH_URL", ""), os.environ.get("DAWARICH_API_KEY", ""))
+
+
+@app.get("/api/geotag")
+async def geotag_info(check: bool = False):
+    info = geotag.info()
+    if check and geotag.dawarich:
+        try:
+            info["dawarich"] = await geotag.dawarich.health()
+        except DawarichError as e:
+            info["dawarich"] = {"ok": False, "error": str(e)}
+    return info
+
+
+@app.put("/api/geotag/settings")
+async def geotag_settings(body: dict = Body(...)):
+    try:
+        geotag.update_settings(body)
+    except (ValueError, TypeError) as e:
+        raise HTTPException(400, str(e))
+    return geotag.info()
+
+
+@app.post("/api/geotag/scan")
+async def geotag_scan(body: dict = Body(...)):
+    try:
+        return await geotag.scan(body.get("start") or None, body.get("end") or None)
+    except DawarichError as e:
+        raise HTTPException(502, str(e))
+
+
+@app.post("/api/geotag/apply")
+async def geotag_apply(body: dict = Body(...)):
+    items = body.get("items") or []
+    if not items:
+        raise HTTPException(400, "Keine Fotos ausgewählt")
+    return await geotag.apply(items)
+
+
+@app.post("/api/geotag/run")
+async def geotag_run():
+    if not geotag.dawarich:
+        raise HTTPException(400, "Dawarich ist nicht eingerichtet")
+    res = await geotag.run_auto(force=True)
+    if res is None:
+        raise HTTPException(409, "Läuft bereits")
+    return {**geotag.info(), "result": res}
 
 
 # ------------------------------------------------------------------ static

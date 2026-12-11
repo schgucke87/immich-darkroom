@@ -151,7 +151,146 @@ export function initTools(ctx) {
     },
   };
 
-  const TOOLS = [cleanupTool];
+  // ------------------------------------------------------------------ tool: geotagging from Dawarich
+  const ZONES = ['Europe/Berlin', 'Europe/Vienna', 'Europe/Zurich', 'Europe/London', 'Europe/Lisbon', 'Europe/Madrid', 'Europe/Rome',
+    'Europe/Athens', 'Europe/Istanbul', 'America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles',
+    'Asia/Dubai', 'Asia/Bangkok', 'Asia/Tokyo', 'Australia/Sydney', 'UTC'];
+  const isoDay = (d) => d.toISOString().slice(0, 10);
+  const geoTool = {
+    id: 'geotag',
+    title: 'Geotagging (Dawarich)',
+    state: { data: null, info: null, selected: new Set(), loading: false, start: isoDay(new Date(Date.now() - 30 * 864e5)), end: isoDay(new Date()) },
+
+    async load() {
+      const st = this.state;
+      try { st.info = await api('/api/geotag?check=1'); } catch (e) { toast('Geotagging: ' + e.message, { error: true }); }
+      st.data = st.data || { matches: null };
+      this.render();
+    },
+
+    async scan() {
+      const st = this.state;
+      st.loading = true; this.render();
+      try {
+        const end = new Date(st.end); end.setDate(end.getDate() + 1);
+        st.data = await api('/api/geotag/scan', { method: 'POST', json: { start: new Date(st.start).toISOString(), end: end.toISOString() } });
+        st.selected = new Set(st.data.matches.map((m) => m.id));
+      } catch (e) {
+        toast('Suche fehlgeschlagen: ' + e.message, { error: true, ms: 8000 });
+      } finally { st.loading = false; this.render(); }
+    },
+
+    async apply() {
+      const st = this.state;
+      const items = st.data.matches.filter((m) => st.selected.has(m.id));
+      if (!items.length) return;
+      st.loading = true; this.render();
+      try {
+        const res = await api('/api/geotag/apply', { method: 'POST', json: { items } });
+        const ok = new Set(res.tagged);
+        st.data.matches = st.data.matches.filter((m) => !ok.has(m.id));
+        st.selected = new Set([...st.selected].filter((id) => !ok.has(id)));
+        toast(`${res.tagged.length} ${res.tagged.length === 1 ? 'Foto' : 'Fotos'} mit Standort versehen.` + (res.failed.length ? ` ${res.failed.length} fehlgeschlagen: ${res.failed[0].error}` : ''), { error: !!res.failed.length, ms: 7000 });
+      } catch (e) {
+        toast('Fehler: ' + e.message, { error: true });
+      } finally { st.loading = false; this.render(); }
+    },
+
+    async saveSettings(patch) {
+      try { this.state.info = { ...this.state.info, ...(await api('/api/geotag/settings', { method: 'PUT', json: patch })) }; }
+      catch (e) { toast(e.message, { error: true }); }
+      this.render();
+    },
+
+    render() {
+      const el = this.el;
+      if (!el) return;
+      const st = this.state, info = st.info;
+      el.innerHTML = '';
+      el.append(h('div', { class: 'tool-head' }, h('h2', {}, this.title),
+        h('p', { class: 'muted' }, 'Fotos ohne Standort bekommen die Position, die dein Dawarich-Server zur Aufnahmezeit aufgezeichnet hat. ',
+          'Der Standort wird in Immich gespeichert (Karte, Orte, Suche); die Originaldatei bleibt unverändert. Fotos, die schon einen Standort haben, werden nie verändert.')));
+      if (!info) { el.append(h('div', { class: 'empty' }, h('span', { class: 'spinner' }), ' Lädt…')); return; }
+      if (!info.configured) {
+        el.append(h('div', { class: 'geo-box' },
+          h('b', {}, 'Dawarich ist noch nicht eingerichtet.'),
+          h('p', {}, 'Im Container zwei Variablen setzen und neu starten:'),
+          h('pre', {}, 'DAWARICH_URL=http://<dawarich-host>:3000\nDAWARICH_API_KEY=<API-Key aus Dawarich → Konto/Einstellungen>')));
+        return;
+      }
+      const s = info.settings;
+      const dw = info.dawarich;
+      el.append(h('div', { class: 'geo-status ' + (dw?.ok ? 'ok' : 'err') },
+        dw?.ok ? `✓ Verbunden mit ${info.url}` + (dw.lastPoint ? ` · letzter Punkt ${new Date(dw.lastPoint * 1000).toLocaleString('de-DE')}` : '') : `✗ ${dw?.error || 'Keine Verbindung'} (${info.url})`));
+
+      // settings
+      const tol = h('input', { type: 'number', min: 1, max: 720, value: s.tolerance, style: 'width:70px' });
+      const tz = h('input', { type: 'text', value: s.timezone, list: 'tz-list', style: 'width:170px' });
+      const acc = h('input', { type: 'number', min: 0, step: 10, value: s.maxAccuracy || 0, style: 'width:80px' });
+      const auto = h('input', { type: 'checkbox', checked: s.auto });
+      const iv = h('input', { type: 'number', min: 1, max: 168, value: s.interval, style: 'width:60px' });
+      tol.addEventListener('change', () => this.saveSettings({ tolerance: +tol.value }));
+      tz.addEventListener('change', () => this.saveSettings({ timezone: tz.value.trim() }));
+      acc.addEventListener('change', () => this.saveSettings({ maxAccuracy: +acc.value }));
+      auto.addEventListener('change', () => this.saveSettings({ auto: auto.checked }));
+      iv.addEventListener('change', () => this.saveSettings({ interval: +iv.value }));
+      const runBtn = h('button', { class: 'small', disabled: info.running }, info.running ? 'Läuft…' : 'Jetzt ausführen');
+      runBtn.addEventListener('click', async () => {
+        runBtn.disabled = true; runBtn.textContent = 'Läuft…';
+        try { const r = await api('/api/geotag/run', { method: 'POST' }); st.info = { ...st.info, ...r }; toast(r.result?.error ? 'Fehler: ' + r.result.error : `Automatik: ${r.result.tagged} von ${r.result.checked} neuen Fotos ohne Standort getaggt.`, { error: !!r.result?.error, ms: 7000 }); }
+        catch (e) { toast(e.message, { error: true }); }
+        this.render();
+      });
+      const lr = info.lastResult;
+      const last = info.lastRun ? `Letzter Lauf ${new Date(info.lastRun * 1000).toLocaleString('de-DE')}: ` + (lr?.error ? `Fehler – ${lr.error}` : `${lr.checked} neue Fotos ohne Standort, ${lr.tagged} getaggt, ${lr.unmatched} ohne passenden Punkt`) : 'Noch nicht gelaufen.';
+      el.append(h('div', { class: 'geo-settings' },
+        h('datalist', { id: 'tz-list' }, ...ZONES.map((z) => h('option', { value: z }))),
+        h('label', {}, h('span', {}, 'Max. Zeitabstand zum nächsten Dawarich-Punkt'), h('span', {}, tol, ' Minuten')),
+        h('label', {}, h('span', {}, 'Zeitzone für Fotos ohne Zeitzonen-Angabe (viele Kameras)'), tz),
+        h('label', {}, h('span', {}, 'Ungenaue Punkte ignorieren ab (0 = alle verwenden)'), h('span', {}, acc, ' m')),
+        h('label', { class: 'check' }, auto, h('span', {}, h('b', {}, 'Automatisch: neue Fotos ohne Standort taggen'), h('br'),
+          h('span', { class: 'muted' }, 'Alle ', iv, ' Stunden werden neu hochgeladene Fotos geprüft und – wenn Dawarich einen passenden Punkt hat – getaggt.'))),
+        h('div', { class: 'row gap' }, runBtn, h('span', { class: 'muted small-text' }, last))));
+
+      // manual scan
+      const from = h('input', { type: 'date', value: st.start });
+      const to = h('input', { type: 'date', value: st.end });
+      from.addEventListener('change', () => { st.start = from.value; });
+      to.addEventListener('change', () => { st.end = to.value; });
+      const scanBtn = h('button', { class: 'primary', disabled: st.loading }, st.loading ? 'Sucht…' : 'Fotos ohne Standort suchen');
+      scanBtn.addEventListener('click', () => this.scan());
+      const ms = st.data?.matches;
+      const sel = (ms || []).filter((m) => st.selected.has(m.id));
+      const applyBtn = h('button', { class: 'primary', disabled: !sel.length || st.loading }, `${sel.length} Standorte übernehmen`);
+      applyBtn.addEventListener('click', () => this.apply());
+      el.append(h('h3', { class: 'geo-h' }, 'Von Hand'),
+        h('div', { class: 'tool-bar' }, h('span', {}, 'Aufgenommen von'), from, h('span', {}, 'bis'), to, scanBtn, h('span', { class: 'grow' }), ms ? applyBtn : null));
+      const list = h('div', { class: 'geo-list' });
+      if (st.loading && !ms) list.append(h('div', { class: 'empty' }, h('span', { class: 'spinner' }), ' Suche…'));
+      else if (ms) {
+        list.append(h('div', { class: 'muted', style: 'padding:8px 2px' }, `${st.data.withoutLocation} Fotos ohne Standort im Zeitraum · ${ms.length} mit passendem Dawarich-Punkt · ${st.data.unmatched} ohne`));
+        if (ms.length) {
+          const all = h('input', { type: 'checkbox', checked: sel.length === ms.length });
+          all.addEventListener('change', () => { st.selected = new Set(all.checked ? ms.map((m) => m.id) : []); this.render(); });
+          list.append(h('div', { class: 'geo-row head' }, all, h('span', {}, ''), h('span', {}, 'Foto'), h('span', {}, 'Aufnahme'), h('span', {}, 'Standort')));
+        }
+        for (const m of ms) {
+          const cb = h('input', { type: 'checkbox', checked: st.selected.has(m.id) });
+          cb.addEventListener('change', () => { cb.checked ? st.selected.add(m.id) : st.selected.delete(m.id); this.render(); });
+          const mins = Math.round(m.dt / 60);
+          list.append(h('div', { class: 'geo-row' }, cb,
+            h('img', { src: `/api/thumb/${m.id}`, loading: 'lazy', alt: '' }),
+            h('div', {}, h('div', { class: 'name' }, m.name), h('div', { class: 'muted small-text' }, m.type === 'VIDEO' ? 'Video' : 'Foto')),
+            h('div', {}, new Date(m.taken).toLocaleString('de-DE'), h('div', { class: 'muted small-text' }, m.zone)),
+            h('div', {}, h('a', { href: `https://www.openstreetmap.org/?mlat=${m.lat}&mlon=${m.lon}#map=16/${m.lat}/${m.lon}`, target: '_blank', rel: 'noopener' }, `${m.lat.toFixed(5)}, ${m.lon.toFixed(5)}`),
+              h('div', { class: 'muted small-text' }, `${m.method} · ${mins < 1 ? '< 1 min' : mins + ' min'} Abstand`))));
+        }
+      }
+      el.append(list);
+    },
+  };
+
+  const TOOLS = [cleanupTool, geoTool];
 
   // ------------------------------------------------------------------ view shell
   let current = null;
@@ -170,7 +309,7 @@ export function initTools(ctx) {
       tool.el = h('div', { class: 'tool' });
       main.append(tool.el);
       current = tool;
-      if (tool.state.data) tool.render(); else tool.load(false);
+      if (tool.state.data && tool.id !== 'geotag') tool.render(); else tool.load(false);
     }
   }
   return { open };
