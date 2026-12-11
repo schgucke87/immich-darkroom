@@ -42,6 +42,7 @@
     </div>
   </div>
   <button id="btn-install" class="small hidden" title="Darkroom als App installieren">App installieren</button>
+  <div id="jobs" class="jobs hidden"></div>
   <div id="conn" class="conn" title="Verbindung zu Immich"></div>
   <button id="btn-settings" class="icon-btn" title="Einstellungen" aria-label="Einstellungen"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/></svg></button>
   <button id="btn-logout" class="small hidden" title="Abmelden">Abmelden</button>
@@ -57,12 +58,26 @@
         <ul id="collections">
           <li data-coll="all" class="active">Alle Fotos</li>
           <li data-coll="fav">★ Favoriten</li>
+          <li data-coll="drafts"><span>✎ Entwürfe</span><span class="count" id="coll-drafts-count"></span></li>
         </ul>
         <div class="side-title">Alben</div>
         <ul id="albums"></ul>
       </div>
     </aside>
     <div class="grid-wrap" id="grid-wrap">
+      <div class="lib-bar">
+        <button id="btn-drafts-save" class="small hidden" title="Alle Fotos mit ungespeicherten Änderungen im Hintergrund in Immich speichern"></button>
+        <span class="grow"></span>
+        <button id="btn-select" class="small" title="Mehrere Fotos auswählen (auch Strg-/Umschalt-Klick)">Auswählen</button>
+      </div>
+      <div id="sel-bar" class="sel-bar hidden">
+        <span id="sel-count"></span>
+        <span class="grow"></span>
+        <button id="sel-all" class="small">Alle</button>
+        <button id="sel-sync" class="small" title="Einstellungen auf die ausgewählten Fotos übertragen (Synchronisieren)">Einstellungen übertragen…</button>
+        <button id="sel-save" class="small primary">Speichern</button>
+        <button id="sel-cancel" class="small">Abbrechen</button>
+      </div>
       <div id="grid" class="grid"></div>
       <div id="grid-more" class="grid-more"></div>
     </div>

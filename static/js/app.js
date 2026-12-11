@@ -75,7 +75,8 @@ const H2F = (() => {
 // ====================================================================== state
 const S = {
   view: 'library',
-  lib: { items: [], page: 1, next: null, loading: false, query: '', albumId: null, fav: false },
+  lib: { items: [], page: 1, next: null, loading: false, query: '', albumId: null, fav: false, drafts: false },
+  sel: new Set(), selecting: false, lastPick: null,
   id: null, info: null, mode: 'raw', recipe: null, px: null,
   history: [], hIndex: -1,
   zoom: 'fit', center: [0.5, 0.5],
@@ -90,13 +91,14 @@ let tools = null;
 function route() {
   const m = location.hash.match(/^#\/edit\/([0-9a-f-]+)/i);
   const t = location.hash.match(/^#\/tools(?:\/([\w-]+))?/);
-  if (m) { if (S.id !== m[1]) openAsset(m[1]); showView('develop'); }
+  if (m) { if (S.id !== m[1] || S.reload === m[1]) openAsset(m[1]); showView('develop'); }
   else if (t) { showView('tools'); tools.open(t[1]); }
   else showView('library');
 }
 window.addEventListener('hashchange', route);
 
 function showView(v) {
+  if (S.view === 'develop' && v !== 'develop') leaveAsset();
   S.view = v;
   document.body.dataset.view = v;
   $('#library').classList.toggle('hidden', v !== 'library');
@@ -106,6 +108,7 @@ function showView(v) {
   $$('.mode-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
   if (v === 'develop') requestAnimationFrame(() => { layout(); draw(); });
   if (v === 'library' && (!S.lib.items.length || S.lib.stale)) { S.lib.stale = false; loadGrid(true); }
+  else if (v === 'library') refreshDraftCount();
   if (v !== 'develop' && updates.ready) updates.apply();
 }
 $$('.mode-btn').forEach((b) => b.addEventListener('click', () => {
@@ -148,27 +151,29 @@ function selectCollection(opts, li) {
   li.classList.add('active');
   S.lib.albumId = opts.albumId || null;
   S.lib.fav = !!opts.fav;
+  S.lib.drafts = !!opts.drafts;
   loadGrid(true);
 }
-$$('#collections li').forEach((li) => li.addEventListener('click', () => selectCollection({ fav: li.dataset.coll === 'fav' }, li)));
+$$('#collections li').forEach((li) => li.addEventListener('click', () => selectCollection({ fav: li.dataset.coll === 'fav', drafts: li.dataset.coll === 'drafts' }, li)));
 $('#search').addEventListener('input', debounce((e) => { S.lib.query = e.target.value; loadGrid(true); }, 400));
 
 async function loadGrid(reset) {
   const L = S.lib;
   if (L.loading) { if (reset) L.pendingReset = true; return; }
-  if (reset) { L.items = []; L.page = 1; L.next = null; $('#grid').innerHTML = ''; }
+  if (reset) { L.items = []; L.page = 1; L.next = null; $('#grid').innerHTML = ''; refreshDraftCount(); }
   else if (!L.next) return;
   L.loading = true;
   $('#grid-more').innerHTML = '<span class="spinner"></span>';
   try {
-    const res = await api('/api/search', { method: 'POST', json: { page: L.page, size: 120, query: L.query, albumId: L.albumId, favorites: L.fav } });
+    const res = await api('/api/search', { method: 'POST', json: { page: L.page, size: 120, query: L.query, albumId: L.albumId, favorites: L.fav, drafts: L.drafts } });
     const start = L.items.length;
     L.items.push(...res.items);
     L.next = res.nextPage;
     L.page += 1;
     const grid = $('#grid');
     res.items.forEach((a, i) => grid.append(cell(a, start + i)));
-    $('#grid-more').textContent = L.items.length ? (L.next ? '' : `${L.items.length} Fotos`) : 'Keine Fotos gefunden';
+    $('#grid-more').textContent = L.items.length ? (L.next ? '' : `${L.items.length} Fotos`) : L.drafts ? 'Keine ungespeicherten Entwürfe' : 'Keine Fotos gefunden';
+    updateSelBar();
   } catch (e) {
     $('#grid-more').textContent = 'Fehler: ' + e.message;
   } finally {
@@ -178,20 +183,211 @@ async function loadGrid(reset) {
 }
 
 function cell(a) {
-  const c = h('div', { class: 'cell' + (a.id === S.id ? ' selected' : ''), title: a.name, 'data-id': a.id },
+  const c = h('div', { class: 'cell' + (a.id === S.id ? ' selected' : '') + (S.sel.has(a.id) ? ' picked' : ''), title: a.name, 'data-id': a.id },
+    h('span', { class: 'pick', 'aria-hidden': 'true' }),
     h('img', { src: `/api/thumb/${a.id}`, loading: 'lazy', alt: '' }),
     h('div', { class: 'tags' }, a.raw ? h('span', { class: 'tag raw' }, 'RAW') : null, a.stack ? h('span', { class: 'tag' }, `▤ ${a.stack}`) : null,
       a.draft ? h('span', { class: 'tag draft', title: 'Ungespeicherte Änderungen (Entwurf)' }, '✎ Entwurf') : null),
     a.favorite ? h('span', { class: 'fav' }, '★') : null);
-  c.addEventListener('click', () => { S.navDir = 1; S.openedVia = null; location.hash = `#/edit/${a.id}`; });
+  c.addEventListener('click', (e) => {
+    if (S.selecting || e.ctrlKey || e.metaKey || e.shiftKey) { pickCell(a.id, e.shiftKey); return; }
+    S.navDir = 1; S.openedVia = null; location.hash = `#/edit/${a.id}`;
+  });
+  // long press (touch) or right click starts selecting, like Lightroom mobile
+  c.addEventListener('contextmenu', (e) => { e.preventDefault(); if (!S.sel.has(a.id)) pickCell(a.id, false); });
   return c;
 }
+
+// ---------------------------------------------------------------- library: selection, drafts, sync
+function pickCell(id, range) {
+  const ids = S.lib.items.map((a) => a.id);
+  if (range && S.lastPick && ids.includes(S.lastPick)) {
+    const [i, j] = [ids.indexOf(S.lastPick), ids.indexOf(id)].sort((x, y) => x - y);
+    ids.slice(i, j + 1).forEach((x) => S.sel.add(x));
+  } else if (S.sel.has(id)) S.sel.delete(id);
+  else S.sel.add(id);
+  S.lastPick = id;
+  S.selecting = true;
+  syncPicked();
+}
+function syncPicked() {
+  $$('#grid .cell').forEach((c) => c.classList.toggle('picked', S.sel.has(c.dataset.id)));
+  updateSelBar();
+}
+function setSelecting(on) {
+  S.selecting = on;
+  if (!on) { S.sel.clear(); S.lastPick = null; }
+  syncPicked();
+}
+function updateSelBar() {
+  const n = S.sel.size;
+  document.body.classList.toggle('selecting', S.selecting);
+  $('#sel-bar').classList.toggle('hidden', !S.selecting);
+  $('#btn-select').textContent = S.selecting ? 'Fertig' : 'Auswählen';
+  $('#sel-count').textContent = n ? `${n} ausgewählt` : 'Fotos antippen zum Auswählen';
+  const drafts = S.lib.items.filter((a) => S.sel.has(a.id) && a.draft).length;
+  $('#sel-save').disabled = !drafts;
+  $('#sel-save').textContent = drafts ? `${drafts} speichern` : 'Speichern';
+  $('#sel-save').title = drafts ? 'Ungespeicherte Änderungen der ausgewählten Fotos in Immich speichern' : 'Keines der ausgewählten Fotos hat ungespeicherte Änderungen';
+  $('#sel-sync').disabled = !n;
+}
+async function refreshDraftCount() {
+  try {
+    const d = await api('/api/drafts');
+    S.draftCount = d.count;
+    const b = $('#btn-drafts-save');
+    b.classList.toggle('hidden', !d.count);
+    b.textContent = `✎ ${d.count} ${d.count === 1 ? 'Entwurf' : 'Entwürfe'} speichern`;
+    $('#coll-drafts-count').textContent = d.count ? String(d.count) : '';
+  } catch { /* ignore */ }
+}
+function markDrafts(ids, on) {
+  const set = new Set(ids);
+  for (const a of S.lib.items) {
+    if (!set.has(a.id)) continue;
+    a.draft = on;
+    const c = $(`#grid .cell[data-id="${a.id}"] .tags`);
+    if (!c) continue;
+    c.querySelector('.draft')?.remove();
+    if (on) c.append(h('span', { class: 'tag draft', title: 'Ungespeicherte Änderungen (Entwurf)' }, '✎ Entwurf'));
+  }
+  updateSelBar();
+}
+$('#btn-select').addEventListener('click', () => setSelecting(!S.selecting));
+$('#sel-cancel').addEventListener('click', () => setSelecting(false));
+$('#sel-all').addEventListener('click', () => { S.lib.items.forEach((a) => S.sel.add(a.id)); syncPicked(); });
+$('#sel-save').addEventListener('click', () => {
+  const ids = S.lib.items.filter((a) => S.sel.has(a.id) && a.draft).map((a) => a.id);
+  if (ids.length) { jobs.add(ids); setSelecting(false); }
+});
+$('#btn-drafts-save').addEventListener('click', () => {
+  const n = S.draftCount || 0;
+  if (n > 1 && !confirm(`${n} Fotos mit ungespeicherten Änderungen jetzt in Immich speichern?`)) return;
+  jobs.add('all');
+});
+$('#sel-sync').addEventListener('click', () => openSync([...S.sel]));
+
+// Lightroom-like "Synchronisieren": copy chosen setting groups to many photos
+const SYNC_GROUPS = [
+  ['wb', 'Weißabgleich', ['temp', 'tint']],
+  ['tone', 'Tonwert (Belichtung, Kontrast, Lichter, Tiefen, Weiß, Schwarz)', ['exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks']],
+  ['presence', 'Präsenz (Struktur, Klarheit, Dunst, Dynamik, Sättigung)', ['texture', 'clarity', 'dehaze', 'vibrance', 'saturation']],
+  ['curve', 'Gradationskurve', ['curve']],
+  ['hsl', 'HSL / Farbe', ['hsl']],
+  ['grading', 'Color Grading', ['grading']],
+  ['detail', 'Details (Schärfen, Rauschreduzierung)', ['sharpen', 'nr']],
+  ['effects', 'Effekte (Vignette, Körnung)', ['vignette', 'grain']],
+];
+async function sourceRecipe(id) {
+  let info = await api(`/api/asset/${id}`);
+  if (info.redirect) info = await api(`/api/asset/${info.redirect}`);
+  const r = info.draft || info.saved;
+  return r ? { recipe: mergeRecipe(r, E_mode(info)), name: info.asset.name } : { recipe: null, name: info.asset.name };
+}
+function E_mode(info) { return info.asset.raw ? 'raw' : 'display'; }
+async function openSync(ids) {
+  if (!ids.length) return;
+  const clip = S.clipboard || JSON.parse(localStorage.getItem('darkroom-clipboard') || 'null');
+  const first = S.lib.items.find((a) => a.id === ids[0]);
+  const srcs = [];
+  if (clip) srcs.push({ key: 'clip', label: 'Kopierte Einstellungen', sub: 'aus „Einstellungen kopieren“ (Strg+Umschalt+C)', get: async () => clip });
+  if (first && ids.length > 1) srcs.push({ key: 'first', label: `Erstes ausgewähltes Foto`, sub: first.name, get: async () => (await sourceRecipe(first.id)).recipe });
+  if (S.recipe && S.info) srcs.push({ key: 'last', label: 'Zuletzt bearbeitetes Foto', sub: S.info.asset.name, get: async () => clone(S.recipe) });
+  if (!srcs.length) { toast('Kopiere zuerst Einstellungen (Entwickeln → Kopieren) oder wähle mehrere Fotos – das erste dient dann als Vorlage.', { ms: 7000 }); return; }
+  const radios = srcs.map((x, i) => h('input', { type: 'radio', name: 'sync-src', checked: i === 0 }));
+  const checks = SYNC_GROUPS.map(([k]) => h('input', { type: 'checkbox', checked: k !== 'wb' || ids.length > 0 }));
+  const go = h('button', { class: 'primary' }, 'Übertragen');
+  go.addEventListener('click', async () => {
+    const src = srcs[radios.findIndex((r) => r.checked)];
+    const keys = SYNC_GROUPS.filter((_, i) => checks[i].checked).flatMap((g) => g[2]);
+    if (!keys.length) { toast('Keine Einstellungen gewählt.'); return; }
+    go.disabled = true; go.textContent = 'Überträgt…';
+    try {
+      const rec = await src.get();
+      if (!rec) throw new Error('Das Vorlagenfoto hat noch keine Bearbeitung.');
+      const part = Object.fromEntries(keys.map((k) => [k, rec[k]]));
+      const targets = src.key === 'first' ? ids.slice(1) : ids;
+      const res = await api('/api/sync', { method: 'POST', json: { ids: targets, recipe: part, replace: false } });
+      modal(null);
+      markDrafts(targets, true);
+      refreshDraftCount();
+      if (targets.includes(S.id) || res.ids.includes(S.id)) S.reload = S.id;
+      [...res.ids, ...targets].forEach((i) => pre.delete(i));
+      toast(`Einstellungen auf ${res.count} ${res.count === 1 ? 'Foto' : 'Fotos'} übertragen (als Entwurf). Mit „Speichern“ landen sie in Immich.`, { ms: 7000 });
+    } catch (e) {
+      toast('Übertragen fehlgeschlagen: ' + e.message, { error: true, ms: 8000 });
+      go.disabled = false; go.textContent = 'Übertragen';
+    }
+  });
+  modal([
+    h('h3', {}, `Einstellungen übertragen (${ids.length} ${ids.length === 1 ? 'Foto' : 'Fotos'})`),
+    h('div', { class: 'settings' },
+      h('h4', {}, 'Vorlage'),
+      h('div', { class: 'save-mode' }, ...srcs.map((x, i) => h('label', { class: 'check' }, radios[i], h('span', {}, h('b', {}, x.label), h('br'), h('span', { class: 'muted' }, x.sub))))),
+      h('h4', {}, 'Was übertragen?'),
+      h('div', { class: 'sync-groups' }, ...SYNC_GROUPS.map(([, label], i) => h('label', { class: 'check' }, checks[i], h('span', {}, label)))),
+      h('div', { class: 'hint' }, 'Zuschnitt und Drehung bleiben bei jedem Foto erhalten. Die Fotos bekommen die Einstellungen als Entwurf – gespeichert wird erst mit „Speichern“.')),
+    h('div', { class: 'actions' }, h('button', { onclick: () => modal(null) }, 'Abbrechen'), go),
+  ]);
+}
+
+// ---------------------------------------------------------------- background saves
+const jobs = {
+  state: null, timer: null, seq: -1, announced: 0,
+  pendingFor(id) { return !!this.state && (this.state.running === id || this.state.queue.includes(id)); },
+  async add(ids) {
+    try {
+      this.state = await api('/api/batch', { method: 'POST', json: { ids, format: settings.format, quality: settings.quality, stack: settings.stack } });
+      this.render(); this.poll();
+    } catch (e) { toast('Speichern fehlgeschlagen: ' + e.message, { error: true }); }
+  },
+  poll() {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(async () => {
+      try { this.state = await api('/api/batch'); } catch { /* try again */ }
+      this.render();
+      if (this.state?.pending) this.poll();
+    }, 1500);
+  },
+  async waitFor(id) {
+    while (this.pendingFor(id)) {
+      await new Promise((r) => setTimeout(r, 700));
+      try { this.state = await api('/api/batch'); } catch { /* retry */ }
+      this.render();
+    }
+  },
+  render() {
+    const st = this.state;
+    if (!st) return;
+    const el = $('#jobs');
+    const total = st.pending + st.done + st.failed.length;
+    el.classList.toggle('hidden', !st.pending);
+    el.innerHTML = `<span class="spinner"></span>${S.mobile ? '' : 'Speichert '}${st.done + st.failed.length + 1}/${total}`;
+    el.title = `${st.pending} Foto(s) werden im Hintergrund in Immich gespeichert`;
+    if (st.seq !== this.seq) {
+      this.seq = st.seq;
+      markDrafts(st.saved, false);
+      st.saved.forEach((i) => { pre.delete(i); if (i === S.id && S.view !== 'develop') S.reload = i; });
+      S.lib.stale = true;
+    }
+    if (!st.pending && total && this.announced !== st.seq) {
+      this.announced = st.seq;
+      refreshDraftCount();
+      if (S.lib.drafts && S.view === 'library') loadGrid(true);
+      if (st.failed.length) toast(`${st.done} gespeichert, ${st.failed.length} fehlgeschlagen: ${st.failed.map((f) => `${f.name} (${f.error})`).join('; ')}`, { error: true, ms: 12000 });
+      else toast(`${st.done} ${st.done === 1 ? 'Foto' : 'Fotos'} in Immich gespeichert.`);
+    }
+  },
+};
+api('/api/batch').then((st) => { jobs.state = st; jobs.seq = st.seq; jobs.announced = st.seq; jobs.render(); if (st.pending) jobs.poll(); }).catch(() => {});
 
 new IntersectionObserver((ents) => { if (ents.some((e) => e.isIntersecting)) loadGrid(false); }, { root: $('#grid-wrap'), rootMargin: '600px' })
   .observe($('#grid-more'));
 
 // ====================================================================== develop: open
 async function openAsset(id) {
+  if (S.id && S.id !== id) leaveAsset();
+  S.reload = null;
   S.id = id;
   S.px = null;
   S.tool = null; S.before = false; S.zoom = 'fit'; S.center = [0.5, 0.5];
@@ -201,6 +397,12 @@ async function openAsset(id) {
   stageMsg('<span class="spinner"></span>Foto wird geladen…');
   const ctx = (S.openToken = Symbol());
   try {
+    if (jobs.pendingFor(id)) {
+      stageMsg('<span class="spinner"></span>Wird gerade im Hintergrund gespeichert…');
+      await jobs.waitFor(id);
+      if (ctx !== S.openToken) return;
+      pre.delete(id);
+    }
     const ready = takePrefetched(id);
     let info = (ready && await ready.info) || await api(`/api/asset/${id}`);
     if (info.redirect) {
@@ -706,13 +908,31 @@ function renderHistory() {
 $('#btn-undo').addEventListener('click', () => gotoHistory(S.hIndex - 1));
 $('#btn-redo').addEventListener('click', () => gotoHistory(S.hIndex + 1));
 
+function isUnchanged() {
+  const base = targetVersion()?.recipe;
+  return JSON.stringify(base ? mergeRecipe(base, S.mode) : defaultRecipe(S.mode)) === JSON.stringify(S.recipe);
+}
 function saveDraftNow() {
   if (!S.id || !S.recipe || !S.px) return Promise.resolve();
-  const base = targetVersion()?.recipe;
-  const unchanged = JSON.stringify(base ? mergeRecipe(base, S.mode) : defaultRecipe(S.mode)) === JSON.stringify(S.recipe);
-  return api(`/api/draft/${S.id}`, { method: 'PUT', keepalive: true, json: { recipe: unchanged ? null : S.recipe, editId: S.target } }).catch(() => {});
+  const unchanged = isUnchanged();
+  const id = S.id;
+  return api(`/api/draft/${id}`, { method: 'PUT', keepalive: true, json: { recipe: unchanged ? null : S.recipe, editId: S.target } })
+    .then(() => markDrafts([id, S.openedVia].filter(Boolean), !unchanged)).catch(() => {});
 }
 const saveDraftSoon = debounce(saveDraftNow, 1200);
+
+/** Leaving a photo (next photo, library …): keep the draft and, with
+ *  "automatisch speichern", hand it to the background save queue. */
+function leaveAsset() {
+  if (!S.id || !S.recipe || !S.px || S.saving) return;
+  const id = S.id;
+  const dirty = !isUnchanged();
+  const done = saveDraftNow();
+  if (dirty && settings.autosave) {
+    S.reload = id; // reopen fresh after the background save
+    done.then(() => jobs.add([id]));
+  }
+}
 
 // ====================================================================== controls
 const controls = []; // { path, refresh() }
@@ -1504,7 +1724,7 @@ $('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') moda
 
 // ---------------------------------------------------------------- settings (per device)
 const settings = (() => {
-  const d = { format: 'jpeg', quality: 95, stack: true, prefetch: 'auto' };
+  const d = { format: 'jpeg', quality: 95, stack: true, prefetch: 'auto', autosave: false };
   try { Object.assign(d, JSON.parse(localStorage.getItem('darkroom-settings') || '{}')); } catch { /* defaults */ }
   if (localStorage.getItem('darkroom-q')) d.quality = +localStorage.getItem('darkroom-q');
   if (localStorage.getItem('darkroom-fmt')) d.format = localStorage.getItem('darkroom-fmt');
@@ -1530,11 +1750,12 @@ function openSettings() {
     h('option', { value: 'server' }, 'Nur auf dem Server vorbereiten'),
     h('option', { value: 'off' }, 'Aus'));
   pf.value = settings.prefetch;
+  const as = h('input', { type: 'checkbox', checked: settings.autosave });
   const apply = () => {
-    Object.assign(settings, { format: fmt.value, quality: +q.value, stack: st.checked, prefetch: pf.value });
+    Object.assign(settings, { format: fmt.value, quality: +q.value, stack: st.checked, prefetch: pf.value, autosave: as.checked });
     ql.textContent = q.value; syncQ(); storeSettings();
   };
-  [fmt, q, st, lo, pf].forEach((x) => x.addEventListener(x === q ? 'input' : 'change', apply));
+  [fmt, q, st, lo, pf, as].forEach((x) => x.addEventListener(x === q ? 'input' : 'change', apply));
   syncQ();
   modal([
     h('h3', {}, 'Einstellungen'),
@@ -1545,6 +1766,8 @@ function openSettings() {
       h('div', { class: 'save-mode' },
         h('label', { class: 'check' }, st, h('span', {}, h('b', {}, 'Mit dem Original stapeln'), h('br'), h('span', { class: 'muted' }, 'Bearbeitung oben, Original darunter (Standard).'))),
         h('label', { class: 'check' }, lo, h('span', {}, h('b', {}, 'Als eigenständiges Foto'), h('br'), h('span', { class: 'muted' }, 'Zweites Foto neben dem Original, ohne Stapel.')))),
+      h('label', { class: 'check autosave' }, as, h('span', {}, h('b', {}, 'Beim Weiterschalten automatisch speichern'), h('br'),
+        h('span', { class: 'muted' }, 'Wie in Lightroom: Bearbeiten, nächstes Foto – das bearbeitete Foto wird im Hintergrund in Immich gespeichert. Aus: Änderungen bleiben als Entwurf, gespeichert wird per „Speichern“ oder gesammelt in der Bibliothek.'))),
       h('h4', {}, 'Durchblättern'),
       h('div', { class: 'field' }, h('span', {}, 'Nächstes Foto'), pf),
       h('div', { class: 'hint' }, 'Beim Wechseln zum nächsten Foto wird es schon im Voraus vorbereitet. „Komplett“ lädt auch die Vorschau herunter (ca. 5–20 MB pro Foto) und ist am schnellsten.'),
@@ -1612,6 +1835,7 @@ async function doSave({ mode, stack }) {
     const link = S.status?.publicUrl ? ` · <a href="${S.status.publicUrl}/photos/${res.editId}" target="_blank" rel="noopener">In Immich öffnen</a>` : '';
     toast(`Version ${res.version} gespeichert${stack ? '' : ' (eigenständig)'} – ${res.width}×${res.height}, ${res.seconds}s${link}${res.warnings?.length ? '<br>Hinweise: ' + res.warnings.join('; ') : ''}`, { html: true, ms: 9000 });
     api(`/api/draft/${id}`, { method: 'PUT', json: { recipe: null } }).catch(() => {});
+    markDrafts([id, S.openedVia].filter(Boolean), false);
   } catch (e) {
     toast('Speichern fehlgeschlagen: ' + e.message, { error: true, ms: 10000 });
   } finally {

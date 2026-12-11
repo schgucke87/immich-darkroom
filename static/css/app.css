@@ -92,6 +92,20 @@ main { height: calc(100% - 44px); }
 button.auto-btn.on, #m-bar [data-act=auto].on { background: var(--sel); color: #fff; border-color: var(--accent); }
 .cell .fav { position: absolute; right: 6px; top: 4px; color: var(--accent2); text-shadow: 0 0 3px #000; }
 .cell.selected { outline: 2px solid var(--accent); }
+.cell .pick { display: none; position: absolute; left: 6px; top: 6px; width: 20px; height: 20px; border-radius: 50%; border: 2px solid #fff; background: rgba(0,0,0,.35); box-shadow: 0 0 3px #000; z-index: 2; }
+body.selecting .cell .pick { display: block; }
+.cell.picked .pick { display: block; background: var(--accent); border-color: var(--accent); }
+.cell.picked .pick::after { content: ''; position: absolute; left: 5px; top: 1px; width: 5px; height: 10px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.cell.picked { outline: 3px solid var(--accent); outline-offset: -3px; }
+.cell.picked img, .cell.picked:hover img { transform: scale(.94); }
+.lib-bar, .sel-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.lib-bar .grow, .sel-bar .grow { flex: 1; }
+.sel-bar { position: sticky; top: -12px; z-index: 5; background: var(--bg2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+#btn-drafts-save { color: #ffd27a; border-color: rgba(255, 210, 122, .4); }
+.jobs { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--accent2); padding: 3px 9px; border: 1px solid var(--line); border-radius: 12px; white-space: nowrap; }
+.jobs .spinner { width: 11px; height: 11px; }
+.sync-groups { display: grid; gap: 6px; }
+.settings .check.autosave { margin-top: 10px; }
 .grid-more { height: 60px; display: flex; align-items: center; justify-content: center; color: var(--muted); }
 
 /* ---------- develop ---------- */
@@ -345,3 +359,12 @@ body.mobile .split .caret { border-radius: 0 18px 18px 0; padding: 0 9px 0 7px; 
 .settings .field > span:first-child { width: 110px; flex: none; }
 .settings .field input[type=range] { flex: 1; }
 .settings .save-mode { margin-top: 6px; }
+
+/* library selection on phones: action bar at the bottom */
+body.mobile .sel-bar { position: fixed; left: 8px; right: 8px; top: auto; bottom: calc(8px + env(safe-area-inset-bottom)); flex-wrap: wrap; box-shadow: 0 6px 24px rgba(0,0,0,.5); }
+body.mobile .sel-bar #sel-count { width: 100%; }
+body.mobile.selecting .grid-wrap { padding-bottom: 120px; }
+body.mobile .lib-bar { margin: 4px 2px 6px; }
+body.mobile .sel-bar .grow { display: none; }
+body.mobile .sel-bar button { flex: 1 1 auto; padding: 9px 10px; }
+body.mobile .sel-bar #sel-cancel { display: none; }

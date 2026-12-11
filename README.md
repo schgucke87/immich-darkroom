@@ -30,6 +30,26 @@ Sie greift über die Immich-API auf deine Bibliothek zu. Das **Original bleibt i
   vorgeladen. Am Rechner lädt der Browser die Vorschau komplett vor, am Handy bereitet nur der
   Server sie vor (spart mobile Daten). Einstellbar unter ⚙ Einstellungen.
 
+## Arbeiten wie in Lightroom: bearbeiten, weiter, später speichern
+
+- **Entwürfe:** Bearbeiten und einfach zum nächsten Foto weiterschalten – die Änderungen bleiben als
+  Entwurf beim Foto (auf dem Server, auch nach einem Neustart). In der Bibliothek sind solche Fotos
+  mit „✎ Entwurf“ markiert; die Sammlung **✎ Entwürfe** zeigt alle.
+- **Gesammelt speichern:** Oben in der Bibliothek speichert „✎ N Entwürfe speichern“ alle Entwürfe
+  auf einmal in Immich. Das läuft im Hintergrund nacheinander (Anzeige oben „Speichert 2/5“); du
+  kannst währenddessen weiterarbeiten, auch die App schließen.
+- **Automatisch speichern** (⚙ Einstellungen → „Beim Weiterschalten automatisch speichern“): Beim
+  Wechsel zum nächsten Foto wird das bearbeitete Foto im Hintergrund gespeichert. Unveränderte
+  Fotos werden nicht gespeichert; eine bestehende Version wird aktualisiert.
+- **Auswählen:** „Auswählen“ (oder Strg-/Umschalt-Klick, am Handy lange drücken) markiert mehrere
+  Fotos. Danach: **Speichern** (nur die mit Entwurf) oder **Einstellungen übertragen…**
+- **Einstellungen übertragen** (Lightroom „Synchronisieren“): Vorlage ist das erste ausgewählte Foto,
+  die kopierten Einstellungen oder das zuletzt bearbeitete Foto. Du wählst, was übertragen wird
+  (Weißabgleich, Tonwert, Präsenz, Kurve, HSL, Color Grading, Details, Effekte). Zuschnitt und
+  Drehung jedes Fotos bleiben erhalten. Die Fotos bekommen die Einstellungen als Entwurf.
+
+API: `GET /api/drafts`, `POST /api/sync`, `POST /api/batch` / `GET /api/batch`.
+
 ## Einstellungen
 
 Über das **Zahnrad** oben rechts (oder „Einstellungen …“ im Speichern-Menü): Exportformat
@@ -230,7 +250,7 @@ python tests/parity_check.py /tmp/parity                # Vergleich
 
 `tests/mock_immich.py` ist ein kleiner Immich-Ersatz (API v3.4) für End-to-End-Tests
 (`tests/e2e.mjs` am Desktop, `tests/mobile.mjs` mit Handy-Emulation und Touch-Gesten,
-`tests/versions.mjs` für Versionen/Duplikate).
+`tests/versions.mjs` für Versionen/Duplikate, `tests/batch.mjs` für Entwürfe/Hintergrund-Speichern/Übertragen).
 
 ## Grenzen / Ideen für später
 

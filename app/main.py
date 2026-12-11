@@ -219,7 +219,9 @@ async def original_bytes(asset: dict) -> bytes:
     return data
 
 
-async def load(asset_id: str) -> Loaded:
+async def load(asset_id: str, cache: bool = True) -> Loaded:
+    """Decoded photo. cache=False (background saves) uses a cached copy if there
+    is one but does not push the photo being edited out of memory."""
     if asset_id in _mem:
         _mem.move_to_end(asset_id)
         return _mem[asset_id]
@@ -235,6 +237,8 @@ async def load(asset_id: str) -> Loaded:
         dec = await run_in_threadpool(E.decode_bytes, data, asset.get("originalFileName", ""))
         log.info("decoded %s (%s) in %.1fs", asset_id, dec.mode, time.time() - t)
         ld = Loaded(asset, dec)
+        if not cache:
+            return ld
         _mem[asset_id] = ld
         while len(_mem) > MEM_IMAGES:
             _mem.popitem(last=False)
@@ -320,6 +324,8 @@ async def search(body: dict = Body(...)):
     page = int(body.get("page") or 1)
     size = min(int(body.get("size") or 100), 250)
     q = (body.get("query") or "").strip()
+    if body.get("drafts"):
+        return await _draft_items()
     base = {"page": page, "size": size, "type": "IMAGE"}
     if body.get("albumId"):
         base["albumIds"] = [body["albumId"]]
@@ -531,6 +537,189 @@ async def put_presets(body: list = Body(...)):
     return {"ok": True}
 
 
+# ------------------------------------------------------------------ drafts: list, sync, batch save
+def _draft_ids() -> list[str]:
+    files = sorted((DATA / "drafts").glob("*.json"), key=lambda f: f.stat().st_mtime, reverse=True)
+    return [f.stem for f in files]
+
+
+async def _draft_items() -> dict:
+    """Library collection "Entwürfe": every photo with unsaved changes."""
+    sem = asyncio.Semaphore(8)
+
+    async def one(i):
+        async with sem:
+            try:
+                a = await immich.asset(i)
+            except ImmichError:
+                return None
+            if a.get("isTrashed"):
+                return None
+            it = _slim(a)
+            it["draft"] = True
+            return it
+
+    items = [x for x in await asyncio.gather(*(one(i) for i in _draft_ids())) if x]
+    return {"items": items, "nextPage": None}
+
+
+@app.get("/api/drafts")
+async def drafts_list():
+    ids = _draft_ids()
+    return {"count": len(ids), "ids": ids}
+
+
+async def _original_of(asset_id: str) -> str:
+    """A saved edit stands for its original (drafts and recipes live there)."""
+    meta = await immich.get_metadata(asset_id, META_KEY) or {}
+    src = meta.get("sourceId")
+    if src:
+        try:
+            if not (await immich.asset(src)).get("isTrashed"):
+                return src
+        except ImmichError:
+            pass
+    return asset_id
+
+
+@app.post("/api/sync")
+async def sync_settings(body: dict = Body(...)):
+    """Apply settings (like Lightroom "Synchronisieren") to several photos.
+    They become drafts; crop/rotation of each photo is kept."""
+    ids = [str(i) for i in body.get("ids") or []]
+    part = body.get("recipe")
+    if not ids or not isinstance(part, dict):
+        raise HTTPException(400, "Keine Fotos oder Einstellungen")
+    part = {k: v for k, v in part.items() if k != "geometry"}
+    replace = body.get("replace", True)  # True: like "paste" (other settings back to default)
+    done, originals = [], []
+    for i in ids:
+        oid = await _original_of(i)
+        if oid in originals:
+            continue
+        originals.append(oid)
+        d = read_draft(oid)
+        if d:
+            base, edit_id = d.get("recipe") or {}, d.get("editId")
+        else:
+            meta = await immich.get_metadata(oid, META_KEY) or {}
+            vs = await _live_versions(meta) if meta else []
+            cur = next((v for v in vs if v["editId"] == meta.get("editId")), vs[-1] if vs else None)
+            base, edit_id = (cur.get("recipe") or {}) if cur else {}, cur["editId"] if cur else None
+        rec = dict(part) if replace else _deep_merge(json.loads(json.dumps(base)), part)
+        if base.get("geometry"):
+            rec["geometry"] = base["geometry"]
+        _draft_path(oid).write_text(json.dumps({"draftV": 2, "recipe": rec, "editId": edit_id}))
+        done.append(oid)
+    return {"ok": True, "count": len(done), "ids": done}
+
+
+def _deep_merge(d: dict, s: dict) -> dict:
+    for k, v in s.items():
+        if isinstance(v, dict) and isinstance(d.get(k), dict):
+            _deep_merge(d[k], v)
+        else:
+            d[k] = v
+    return d
+
+
+class Batch:
+    """Background queue that saves drafts to Immich one after the other."""
+
+    def __init__(self):
+        self.queue: list[dict] = []
+        self.running: dict | None = None
+        self.done = 0
+        self.failed: list[dict] = []
+        self.saved: list[str] = []
+        self.task: asyncio.Task | None = None
+        self.seq = 0  # changes whenever something finished
+
+    def state(self) -> dict:
+        return {
+            "queue": [j["id"] for j in self.queue],
+            "running": self.running and self.running["id"],
+            "done": self.done,
+            "failed": self.failed[-20:],
+            "saved": self.saved[-200:],
+            "pending": len(self.queue) + (1 if self.running else 0),
+            "seq": self.seq,
+        }
+
+    def add(self, ids: list[str], opts: dict):
+        known = {j["id"] for j in self.queue} | ({self.running["id"]} if self.running else set())
+        if not self.queue and not self.running:
+            self.done, self.failed, self.saved = 0, [], []
+        for i in ids:
+            if i not in known:
+                self.queue.append({"id": i, **opts})
+                known.add(i)
+        if not self.task or self.task.done():
+            self.task = asyncio.create_task(self.run())
+
+    async def run(self):
+        while self.queue:
+            job = self.running = self.queue.pop(0)
+            try:
+                await self.save(job)
+                self.done += 1
+            except Exception as e:
+                log.warning("background save %s failed: %s", job["id"], e)
+                name = job["id"]
+                try:
+                    name = (await immich.asset(job["id"])).get("originalFileName") or name
+                except Exception:
+                    pass
+                self.failed.append({"id": job["id"], "name": name, "error": str(getattr(e, "detail", e))[:300]})
+            finally:
+                self.running = None
+                self.seq += 1
+
+    async def save(self, job: dict):
+        oid = await _original_of(job["id"])
+        d = read_draft(oid)
+        if not d or not d.get("recipe"):
+            return  # nothing to save (already saved meanwhile)
+        meta = await immich.get_metadata(oid, META_KEY) or {}
+        vs = await _live_versions(meta) if meta else []
+        cur = next((v for v in vs if v["editId"] == d.get("editId")), None)
+        body = {
+            "recipe": d["recipe"],
+            "format": job.get("format", "jpeg"),
+            "quality": job.get("quality", 95),
+            "mode": "replace" if cur else "duplicate",
+            "editId": cur["editId"] if cur else None,
+            "stack": cur.get("stacked", True) if cur else job.get("stack", True),
+        }
+        async with _export_locks.setdefault(oid, asyncio.Lock()):
+            await _export(oid, body, cache=False, draft=d)
+        self.saved.append(oid)
+
+
+batch = Batch()
+
+
+@app.post("/api/batch")
+async def batch_add(body: dict = Body(...)):
+    """Save drafts in the background. ids: photos (or "all" for every draft)."""
+    ids = body.get("ids")
+    ids = _draft_ids() if ids == "all" else [str(i) for i in ids or []]
+    for i in ids:
+        _draft_path(i)  # validates the id
+    opts = {
+        "format": "tiff" if body.get("format") == "tiff" else "jpeg",
+        "quality": max(50, min(100, int(body.get("quality") or 95))),
+        "stack": bool(body.get("stack", True)),
+    }
+    batch.add(ids, opts)
+    return batch.state()
+
+
+@app.get("/api/batch")
+async def batch_state():
+    return batch.state()
+
+
 # ------------------------------------------------------------------ export
 def _exiftool_copy(src: bytes, src_name: str, dst: bytes, dst_ext: str, w: int, h: int, uid: str) -> bytes:
     """Copy EXIF/XMP/GPS from the original into the rendered file."""
@@ -559,9 +748,20 @@ def _exiftool_copy(src: bytes, src_name: str, dst: bytes, dst_ext: str, w: int, 
         return dp.read_bytes()
 
 
+_export_locks: dict[str, asyncio.Lock] = {}
+
+
 @app.post("/api/export/{asset_id}")
 async def export(asset_id: str, body: dict = Body(...)):
-    ld = await load(asset_id)
+    async with _export_locks.setdefault(asset_id, asyncio.Lock()):
+        return await _export(asset_id, body)
+
+
+async def _export(asset_id: str, body: dict, cache: bool = True, draft: dict | None = None) -> dict:
+    """Render at full size, upload, stack and record the version.
+    draft: the draft this export was made from (background save) - it is only
+    removed if it has not been changed in the meantime."""
+    ld = await load(asset_id, cache=cache)
     a = ld.asset
     recipe = E.merge_recipe(body.get("recipe"), ld.mode)
     fmt = body.get("format", "jpeg")
@@ -664,7 +864,8 @@ async def export(asset_id: str, body: dict = Body(...)):
         "metadata",
         immich.put_metadata(asset_id, META_KEY, {"recipe": recipe, "editId": new_id, "savedAt": now, "versions": versions}),
     )
-    _draft_path(asset_id).unlink(missing_ok=True)
+    if draft is None or read_draft(asset_id) == draft:
+        _draft_path(asset_id).unlink(missing_ok=True)
     return {
         "ok": True, "editId": new_id, "version": n, "versions": [{**v, "name": _vname(v)} for v in versions],
         "width": w, "height": h, "seconds": round(time.time() - t0, 1), "warnings": warnings,
