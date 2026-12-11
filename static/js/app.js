@@ -106,6 +106,7 @@ function showView(v) {
   $$('.mode-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
   if (v === 'develop') requestAnimationFrame(() => { layout(); draw(); });
   if (v === 'library' && !S.lib.items.length) loadGrid(true);
+  if (v !== 'develop' && updates.ready) updates.apply();
 }
 $$('.mode-btn').forEach((b) => b.addEventListener('click', () => {
   if (b.dataset.view === 'library') location.hash = '#/';
@@ -610,12 +611,13 @@ function renderHistory() {
 $('#btn-undo').addEventListener('click', () => gotoHistory(S.hIndex - 1));
 $('#btn-redo').addEventListener('click', () => gotoHistory(S.hIndex + 1));
 
-const saveDraftSoon = debounce(() => {
-  if (!S.id || !S.recipe) return;
+function saveDraftNow() {
+  if (!S.id || !S.recipe || !S.px) return Promise.resolve();
   const same = S.info?.saved && JSON.stringify(mergeRecipe(S.info.saved, S.mode)) === JSON.stringify(S.recipe);
   const isDefault = !S.info?.saved && JSON.stringify(defaultRecipe(S.mode)) === JSON.stringify(S.recipe);
-  api(`/api/draft/${S.id}`, { method: 'PUT', json: { recipe: same || isDefault ? null : S.recipe } }).catch(() => {});
-}, 1200);
+  return api(`/api/draft/${S.id}`, { method: 'PUT', keepalive: true, json: { recipe: same || isDefault ? null : S.recipe } }).catch(() => {});
+}
+const saveDraftSoon = debounce(saveDraftNow, 1200);
 
 // ====================================================================== controls
 const controls = []; // { path, refresh() }
@@ -1378,7 +1380,8 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ====================================================================== mobile layout
-const mobileQuery = matchMedia('(max-width: 760px), (pointer: coarse) and (max-height: 520px)');
+// Phones (also with "desktop site" switched on) and small tablets in portrait.
+const mobileQuery = matchMedia('(max-width: 760px), (pointer: coarse) and (hover: none) and (max-width: 1100px), (pointer: coarse) and (max-height: 520px)');
 function applyMobile() {
   S.mobile = mobileQuery.matches;
   document.body.classList.toggle('mobile', S.mobile);
@@ -1403,6 +1406,71 @@ function setCat(cat) {
 $$('#m-bar [data-cat]').forEach((b) => b.addEventListener('click', () => setCat(b.dataset.cat)));
 $('#m-bar [data-act=auto]').addEventListener('click', () => { if (S.recipe) { autoTone(); toast('Automatische Tonwerte angewendet.', { ms: 1500 }); } });
 $('#m-back').addEventListener('click', () => { location.hash = '#/'; });
+
+// ====================================================================== install as app
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+let installEvt = null;
+function showInstall(on) { $('#btn-install').classList.toggle('hidden', !on || isStandalone()); }
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; showInstall(true); });
+window.addEventListener('appinstalled', () => { installEvt = null; showInstall(false); toast('Darkroom wurde als App installiert.'); });
+$('#btn-install').addEventListener('click', async () => {
+  if (installEvt) {
+    installEvt.prompt();
+    const choice = await installEvt.userChoice.catch(() => null);
+    if (choice?.outcome === 'accepted') { installEvt = null; showInstall(false); }
+    return;
+  }
+  modal([
+    h('h3', {}, 'Darkroom als App installieren'),
+    isIOS
+      ? h('ol', { class: 'hint' }, h('li', {}, 'In Safari unten auf „Teilen“ tippen (Quadrat mit Pfeil).'), h('li', {}, '„Zum Home-Bildschirm“ wählen und „Hinzufügen“ tippen.'))
+      : h('ol', { class: 'hint' }, h('li', {}, 'Im Browser-Menü (⋮) „App installieren“ oder „Zum Startbildschirm hinzufügen“ wählen.'), h('li', {}, 'Funktioniert nur über HTTPS (z. B. über deinen Reverse-Proxy).')),
+    h('div', { class: 'hint' }, 'Die App aktualisiert sich danach automatisch, sobald eine neue Version auf dem Server läuft.'),
+    h('div', { class: 'actions' }, h('button', { class: 'primary', onclick: () => modal(null) }, 'OK')),
+  ]);
+});
+if (isIOS) showInstall(true);
+
+// ====================================================================== automatic updates
+// The server reports a version fingerprint; when it changes (new container
+// image), the app reloads itself – right away when nothing is being edited,
+// otherwise when the app goes to the background, the user leaves the editor,
+// or taps "Jetzt aktualisieren". The current edit is kept as a draft.
+const updates = {
+  version: document.querySelector('meta[name=app-version]')?.content,
+  ready: false,
+  async check() {
+    try {
+      const r = await fetch('/version.json', { cache: 'no-store' });
+      const { version } = await r.json();
+      if (version && updates.version && version !== updates.version) updates.found();
+    } catch { /* offline: try again later */ }
+  },
+  found() {
+    if (updates.ready) return;
+    updates.ready = true;
+    navigator.serviceWorker?.getRegistration().then((reg) => reg?.update()).catch(() => {});
+    const busy = (S.view === 'develop' && document.visibilityState === 'visible') || S.saving || !$('#modal').classList.contains('hidden');
+    if (busy) $('#update-bar').classList.remove('hidden'); else updates.apply();
+  },
+  async apply() {
+    if (S.saving) { setTimeout(updates.apply, 2000); return; }
+    $('#update-bar').classList.add('hidden');
+    toast('Neue Version wird geladen…');
+    await saveDraftNow();
+    location.reload();
+  },
+};
+$('#btn-update').addEventListener('click', () => updates.apply());
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') updates.check();
+  else if (updates.ready && !S.saving) updates.apply();
+});
+setInterval(() => updates.check(), 5 * 60 * 1000);
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' }).catch(() => {});
+}
 
 // ====================================================================== init
 function init() {

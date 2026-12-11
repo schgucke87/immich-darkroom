@@ -126,12 +126,32 @@ Touch-Ansicht im Stil mobiler Foto-Apps um:
 - **Zuschnitt:** große Anfasser, „Fertig“ / „Abbrechen“ in der Leiste.
 - Die Vorschau wird auf dem Handy mit 1280 px statt 2048 px geladen (deutlich schneller,
   weniger Daten). Gespeichert wird trotzdem in voller Auflösung.
-- **Als App installieren:** Safari → Teilen → „Zum Home-Bildschirm“ (Android/Chrome: Menü →
-  „App installieren“). Darkroom startet dann ohne Browserleiste mit eigenem Symbol.
-  Die Anmeldung bleibt dabei über das Cookie erhalten.
+Die Touch-Ansicht greift auch, wenn im Handy-Browser „Desktopversion“ eingeschaltet ist, und
+auf Tablets im Hochformat. Ein iPad im Querformat bekommt die Desktop-Ansicht; Gesten (Zoomen,
+Halten für Vorher) gehen dort ebenfalls.
 
-Ein iPad im Querformat bekommt die Desktop-Ansicht, Gesten (Zoomen, Halten für Vorher) gehen
-dort ebenfalls.
+## Als App installieren und automatische Updates
+
+Darkroom ist eine installierbare Web-App (Manifest + Service Worker). **Voraussetzung: Aufruf
+über HTTPS**, also über deinen Reverse-Proxy (bei reinem `http://IP:8090` bieten Browser die
+Installation nicht an).
+
+- **Android (Chrome):** In der Bibliothek erscheint oben „App installieren“; alternativ
+  Menü ⋮ → „App installieren“.
+- **iPhone/iPad (Safari):** Teilen → „Zum Home-Bildschirm“ (der Knopf „App installieren“
+  zeigt die Anleitung).
+
+Die App startet dann mit eigenem Symbol und ohne Browserleiste; die Anmeldung bleibt erhalten.
+
+**Updates kommen von selbst:** Sobald auf Unraid ein neues Image läuft, erkennt die App das
+(beim Zurückkehren in die App und alle 5 Minuten) und lädt sich neu – sofort, wenn gerade nichts
+bearbeitet wird. Mitten in einer Bearbeitung erscheint „Neue Version verfügbar“; aktualisiert wird
+beim Tippen darauf, beim Verlassen des Editors oder wenn die App in den Hintergrund geht. Die
+laufende Bearbeitung bleibt dabei als Entwurf erhalten. Die Programmdateien werden außerdem nie
+veraltet aus dem Browser-Cache geladen.
+
+Für automatische Updates des Containers selbst auf Unraid z. B. das Plugin
+„CA Auto Update Applications“ verwenden.
 
 ## Architektur
 

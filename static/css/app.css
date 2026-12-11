@@ -296,3 +296,11 @@ body.mobile .badge { top: auto; bottom: 12px; left: 50%; transform: translateX(-
 body.mobile .toast { bottom: calc(90px + env(safe-area-inset-bottom)); max-width: 92vw; }
 body.mobile .modal-box { padding: 16px; }
 body.mobile .modal-box .actions button { padding: 9px 16px; }
+
+/* ---------- install / update ---------- */
+#btn-install { margin-left: auto; }
+#btn-install:not(.hidden) + .conn { margin-left: 0; }
+body.mobile[data-view=develop] #btn-install { display: none; }
+.update-bar { position: fixed; top: calc(56px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 55; background: #2a2418; border: 1px solid var(--accent); border-radius: 20px; padding: 6px 8px 6px 16px; display: flex; gap: 12px; align-items: center; box-shadow: 0 4px 20px rgba(0,0,0,.5); white-space: nowrap; }
+.update-bar button { border-radius: 14px; }
+.modal-box ol.hint { padding-left: 20px; font-size: 13px; line-height: 1.6; }

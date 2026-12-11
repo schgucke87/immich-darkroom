@@ -41,6 +41,20 @@ APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
 META_KEY = "darkroom"
 STATIC = Path(__file__).resolve().parent.parent / "static"
 
+
+def _app_version() -> str:
+    """Fingerprint of the shipped code: changes with every new image."""
+    h = hashlib.sha256()
+    root = Path(__file__).resolve().parent.parent
+    for f in sorted([*STATIC.rglob("*"), *(root / "app").glob("*.py")]):
+        if f.is_file():
+            h.update(str(f.relative_to(root)).encode())
+            h.update(f.read_bytes())
+    return h.hexdigest()[:12]
+
+
+APP_VERSION = os.environ.get("APP_VERSION") or _app_version()
+
 (DATA / "originals").mkdir(parents=True, exist_ok=True)
 (DATA / "drafts").mkdir(parents=True, exist_ok=True)
 
@@ -73,9 +87,15 @@ async def auth_guard(request: Request, call_next):
     if stop is not None:
         return stop
     try:
-        return await call_next(request)
+        resp = await call_next(request)
     except ImmichError as e:
         return JSONResponse({"error": str(e)}, status_code=502 if e.status >= 500 else e.status)
+    # App code must never be served stale from a browser or proxy cache:
+    # revalidate every time (cheap 304 thanks to ETag). Icons may be cached.
+    path = request.url.path
+    if path.startswith("/static/") and not path.startswith("/static/icons/"):
+        resp.headers["Cache-Control"] = "no-cache"
+    return resp
 
 
 @app.get("/login")
@@ -539,14 +559,30 @@ async def cleanup_trash(body: dict = Body(...)):
 
 
 # ------------------------------------------------------------------ static
+_NO_STORE = {"Cache-Control": "no-cache, no-store, must-revalidate"}
+
+
 @app.get("/")
 async def index():
-    return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    html = html.replace("{{VERSION}}", APP_VERSION)
+    return Response(html, media_type="text/html; charset=utf-8", headers=_NO_STORE)
+
+
+@app.get("/version.json")
+async def version():
+    return JSONResponse({"version": APP_VERSION}, headers=_NO_STORE)
+
+
+@app.get("/sw.js")
+async def service_worker():
+    js = (STATIC / "sw.js").read_text(encoding="utf-8").replace("{{VERSION}}", APP_VERSION)
+    return Response(js, media_type="text/javascript", headers={**_NO_STORE, "Service-Worker-Allowed": "/"})
 
 
 @app.get("/manifest.webmanifest")
 async def manifest():
-    return FileResponse(STATIC / "manifest.webmanifest", media_type="application/manifest+json")
+    return FileResponse(STATIC / "manifest.webmanifest", media_type="application/manifest+json", headers={"Cache-Control": "no-cache"})
 
 
 app.mount("/static", StaticFiles(directory=STATIC), name="static")

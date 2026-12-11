@@ -22,7 +22,7 @@ from fastapi import Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 COOKIE = "darkroom_session"
-PUBLIC_PATHS = {"/healthz", "/login", "/favicon.ico", "/api/logout", "/manifest.webmanifest"}
+PUBLIC_PATHS = {"/healthz", "/login", "/favicon.ico", "/api/logout", "/manifest.webmanifest", "/sw.js", "/version.json"}
 
 # brute-force protection
 PER_CLIENT_MAX = 5       # failures per client ...
