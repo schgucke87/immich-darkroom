@@ -1,3 +1,5 @@
+<img src="static/icons/icon-192.png" width="72" align="right" alt="">
+
 # Immich Darkroom
 
 Eine Web-App, um Fotos aus [Immich](https://immich.app) zu entwickeln, ähnlich wie in Lightroom.
@@ -152,6 +154,11 @@ veraltet aus dem Browser-Cache geladen.
 
 Für automatische Updates des Containers selbst auf Unraid z. B. das Plugin
 „CA Auto Update Applications“ verwenden.
+
+## Logo und Farben
+
+Logo und App-Symbole erzeugt `scripts/make_icons.py` (Blende mit Verlauf Indigo → Himmelblau auf
+Navy). Die Farben stehen als CSS-Variablen oben in `static/css/app.css`.
 
 ## Architektur
 

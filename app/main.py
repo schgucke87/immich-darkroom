@@ -569,6 +569,11 @@ async def index():
     return Response(html, media_type="text/html; charset=utf-8", headers=_NO_STORE)
 
 
+@app.get("/favicon.ico")
+async def favicon():
+    return FileResponse(STATIC / "icons" / "icon-192.png", media_type="image/png")
+
+
 @app.get("/version.json")
 async def version():
     return JSONResponse({"version": APP_VERSION}, headers=_NO_STORE)
