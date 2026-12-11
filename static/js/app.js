@@ -665,6 +665,7 @@ const SYNC_GROUPS = [
   ['detail', 'Details (Schärfen, Rauschreduzierung)', ['sharpen', 'nr']],
   ['effects', 'Effekte (Vignette, Körnung)', ['vignette', 'grain']],
   ['lens', 'Objektivkorrekturen', ['lens']],
+  ['lensBlur', 'Objektivunschärfe', ['lensBlur']],
   ['masks', 'Masken', ['masks']],
   ['spots', 'Reparieren (Bereichsreparatur)', ['spots']],
 ];
@@ -825,6 +826,7 @@ async function openAsset(id) {
     S.px = px; S.mode = px.mode;
     R.setProxy(px);
     R.setLens(null); S.lens = null;
+    R.setDepth(null); S.depth = null; S.depthId = null; S.depthErr = null; S.showDepth = false;
     local.reset();
     let recipe = null, note = '';
     const vs = info.versions || [];
@@ -1009,7 +1011,8 @@ function draw() {
     if (!S.px || S.view !== 'develop') return;
     const rec = S.before ? { ...defaultRecipe(S.mode), geometry: S.recipe.geometry } : S.recipe;
     local.syncBrush();
-    R.render(rec, S.mode, { view: viewRect, geometry: displayGeo(), bg: S.tool === 'crop' ? [0.06, 0.06, 0.06] : [0, 0, 0], clip: S.clip, showMask: S.before ? -1 : local.showMask() });
+    if (!S.before && (S.recipe.lensBlur?.amount > 0 || S.showDepth)) loadDepth();
+    R.render(rec, S.mode, { view: viewRect, geometry: displayGeo(), bg: S.tool === 'crop' ? [0.06, 0.06, 0.06] : [0, 0, 0], clip: S.clip, showMask: S.before ? -1 : local.showMask(), showDepth: S.showDepth && !S.before });
     if (S.tool === 'mask' || S.tool === 'heal') local.drawOverlay();
     histogramSoon();
     positionTile();
@@ -1181,6 +1184,7 @@ stage.addEventListener('pointerdown', (e) => {
   if (!S.px || (e.pointerType === 'mouse' && e.button !== 0)) return;
   if (e.pointerType !== 'mouse') S.lastTouch = performance.now();
   if (S.tool === 'wb') { pickWB(e); return; }
+  if (S.tool === 'focus') { pickFocus(e); return; }
   if (S.tool === 'crop') return;
   ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY, touch: e.pointerType !== 'mouse' });
   try { stage.setPointerCapture(e.pointerId); } catch { /* ignore */ }
@@ -1740,6 +1744,19 @@ function buildPanels() {
     slider('grain.size', 'Größe', 0, 100, 1, { signed: false }),
   ], resetGroup(['vignette', 'grain'], 'Effekte zurückgesetzt')), 'effects'));
 
+  // ------------------------------------------------ lens blur (bokeh)
+  panelsEl.append(M(panel('lensblur', 'Objektivunschärfe', [
+    h('div', { class: 'btnrow' },
+      h('button', { class: 'small', id: 'btn-focus', title: 'Fokuspunkt ins Bild klicken', onclick: () => { if (!(S.recipe.lensBlur.amount > 0)) { S.recipe.lensBlur.amount = 50; refreshControls(); commit('Objektivunschärfe'); } loadDepth(); setTool(S.tool === 'focus' ? null : 'focus'); } }, '⌖ Fokus'),
+      h('button', { class: 'small', id: 'btn-depth', title: 'Tiefenkarte anzeigen (hell = nah, grün = scharf)', onclick: () => { S.showDepth = !S.showDepth; updateToolButtons(); draw(); } }, 'Tiefe')),
+    h('div', { id: 'lb-info', class: 'hint' }),
+    slider('lensBlur.amount', 'Unschärfe', 0, 100, 1, { signed: false }),
+    slider('lensBlur.focus', 'Fokusebene', 0, 100, 0.1, { signed: false }),
+    slider('lensBlur.range', 'Fokusbereich', 0, 100, 1, { signed: false }),
+    slider('lensBlur.boost', 'Bokeh-Lichter', 0, 100, 1, { signed: false }),
+  ], resetGroup(['lensBlur'], 'Objektivunschärfe zurückgesetzt')), 'effects'));
+  renderLbInfo();
+
   // ------------------------------------------------ masks + spot removal
   panelsEl.append(M(panel('masks', 'Masken', [local.masksBox]), 'masks'));
   panelsEl.append(M(panel('spots', 'Reparieren', [local.spotsBox]), 'heal'));
@@ -1893,7 +1910,7 @@ function setTool(t) {
   if (S.tool === 'crop' && t !== 'crop') commit('Zuschnitt');
   if (t === 'crop') S.cropBackup = clone(S.recipe.geometry);
   S.tool = t;
-  stage.classList.toggle('pick', t === 'wb');
+  stage.classList.toggle('pick', t === 'wb' || t === 'focus');
   $('#overlay').classList.toggle('hidden', t !== 'crop');
   updateToolButtons();
   layout(); draw();
@@ -1904,6 +1921,8 @@ function updateToolButtons() {
   $('#btn-crop').classList.toggle('active', S.tool === 'crop');
   $('#btn-crop2')?.classList.toggle('active', S.tool === 'crop');
   $('#btn-wb')?.classList.toggle('active', S.tool === 'wb');
+  $('#btn-focus')?.classList.toggle('active', S.tool === 'focus');
+  $('#btn-depth')?.classList.toggle('active', !!S.showDepth);
   $('#btn-masks')?.classList.toggle('active', S.tool === 'mask');
   $('#btn-heal')?.classList.toggle('active', S.tool === 'heal');
   $('#btn-before').classList.toggle('active', S.before);
@@ -1927,6 +1946,75 @@ function sampleSource(u, v, rad = 3) {
   }
   return n ? acc.map((a) => a / n) : null;
 }
+// ---------------------------------------------------------------- lens blur (depth map from the server)
+async function loadDepth() {
+  const id = S.id;
+  if (!id || S.depthId === id || S.depthLoading === id || S.depthErr) return;
+  S.depthLoading = id;
+  renderLbInfo();
+  try {
+    const r = await authFetch(`/api/depth/${id}`);
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+    const bmp = await createImageBitmap(await r.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+    const c = document.createElement('canvas');
+    c.width = bmp.width; c.height = bmp.height;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.drawImage(bmp, 0, 0);
+    const rgba = g.getImageData(0, 0, c.width, c.height).data;
+    const data = new Uint8Array(c.width * c.height);
+    for (let i = 0; i < data.length; i++) data[i] = rgba[i * 4];
+    if (S.id !== id) return;
+    S.depth = { w: c.width, h: c.height, data };
+    S.depthId = id;
+    R.setDepth(S.depth);
+    const lb = S.recipe.lensBlur;
+    if (lb.amount > 0 && lb.fx == null && lb.focus === 50) { // first use: focus on the middle of the picture
+      Object.assign(lb, { fx: 0.5, fy: 0.5, focus: depthAt(0.5, 0.5, 0.06) });
+      refreshControls(); saveDraftSoon();
+    }
+    draw();
+  } catch (e) {
+    if (S.id === id) { S.depthErr = e.message; toast(`Tiefenkarte: ${e.message}`); }
+  } finally {
+    if (S.depthLoading === id) S.depthLoading = null;
+    renderLbInfo();
+  }
+}
+/** median depth (0..100) around source position u,v (radius r, fraction of the long edge) */
+function depthAt(u, v, r = 0.015) {
+  const d = S.depth;
+  if (!d) return 50;
+  const L = Math.max(d.w, d.h), n = Math.max(1, Math.round(r * L));
+  const cx = Math.round(u * d.w - 0.5), cy = Math.round(v * d.h - 0.5);
+  const vals = [];
+  for (let y = cy - n; y <= cy + n; y++) {
+    for (let x = cx - n; x <= cx + n; x++) {
+      if (x >= 0 && y >= 0 && x < d.w && y < d.h && (x - cx) ** 2 + (y - cy) ** 2 <= n * n) vals.push(d.data[y * d.w + x]);
+    }
+  }
+  if (!vals.length) return 50;
+  vals.sort((a, b) => a - b);
+  return Math.round((vals[vals.length >> 1] / 255) * 1000) / 10;
+}
+function pickFocus(e) {
+  const [U, V] = eventToOut(e);
+  const [u, v] = outToSrc([U, V], displayGeo(), S.px.w, S.px.h);
+  if (u < 0 || v < 0 || u > 1 || v > 1 || !S.depth) return;
+  const lb = S.recipe.lensBlur;
+  Object.assign(lb, { fx: Math.round(u * 1e4) / 1e4, fy: Math.round(v * 1e4) / 1e4, focus: depthAt(u, v) });
+  if (!(lb.amount > 0)) lb.amount = 50;
+  refreshControls(); draw(); commit('Fokuspunkt');
+  setTool(null);
+}
+function renderLbInfo() {
+  const el = $('#lb-info');
+  if (!el) return;
+  el.textContent = S.depthErr ? `Nicht verfügbar: ${S.depthErr}`
+    : S.depthLoading ? 'Tiefenkarte wird berechnet …'
+    : S.depth ? (R.lbOk ? 'Fokuspunkt mit ⌖ ins Bild klicken. „Tiefe“ zeigt die Tiefenkarte, grün = scharf.' : 'Die Vorschau dieses Browsers kann die Unschärfe nicht zeigen – die 1:1-Ansicht und der Export enthalten sie.')
+    : 'Die Tiefe wird beim ersten Einschalten per KI aus dem Foto geschätzt.';
+}
+
 function pickWB(e) {
   const [U, V] = eventToOut(e);
   const geo = displayGeo();

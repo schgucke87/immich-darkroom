@@ -94,6 +94,30 @@ def session():
     return _sess
 
 
+def _on_gpu(sess) -> bool:
+    try:
+        return "CUDAExecutionProvider" in sess.get_providers()
+    except Exception:
+        return False
+
+
+def cpu_fallback(err: Exception):
+    """The GPU failed while running (out of memory, driver error): drop the
+    CUDA session, keep going on the CPU for this and all later photos."""
+    global _sess
+    ort = _ort()
+    inf = info()
+    log.warning("GPU failed during denoise (%s) - continuing on the CPU", err)
+    inf["device"] = "cpu"
+    inf["gpuError"] = str(err)[:300]
+    inf["fellBack"] = True
+    so = ort.SessionOptions()
+    so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    so.intra_op_num_threads = int(os.environ.get("DENOISE_THREADS") or os.cpu_count() or 4)
+    _sess = ort.InferenceSession(str(MODEL), sess_options=so, providers=["CPUExecutionProvider"])
+    return _sess
+
+
 # ---------------------------------------------------------------- tone mapping in/out of the network range
 def _srgb(x):
     return np.where(x <= 0.0031308, 12.92 * x, 1.055 * np.power(np.maximum(x, 0.0031308), 1 / 2.4) - 0.055)
@@ -155,12 +179,19 @@ def run_tiles(x: np.ndarray, sess, progress=lambda f: None, batch: int | None = 
     win = np.outer(_window(TILE, PAD), _window(TILE, PAD))
     name_in = sess.get_inputs()[0].name
     if batch is None:
-        batch = 1 if "CUDAExecutionProvider" in sess.get_providers() else 4
+        batch = 1 if _on_gpu(sess) else 4
     coords = [(j * step, i * step) for j in range(ny) for i in range(nx)]
     for b0 in range(0, len(coords), batch):
         cs = coords[b0:b0 + batch]
         inp = np.stack([src[y:y + TILE, x0:x0 + TILE].transpose(2, 0, 1) for y, x0 in cs]).astype(np.float32)
-        res = sess.run(None, {name_in: inp})[0]
+        try:
+            res = sess.run(None, {name_in: inp})[0]
+        except Exception as e:
+            if not _on_gpu(sess):
+                raise
+            sess = cpu_fallback(e)
+            name_in = sess.get_inputs()[0].name
+            res = sess.run(None, {name_in: inp})[0]
         for (y, x0), r in zip(cs, res):
             out[y:y + TILE, x0:x0 + TILE] += r.transpose(1, 2, 0) * win[..., None]
             wsum[y:y + TILE, x0:x0 + TILE] += win

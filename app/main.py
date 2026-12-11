@@ -11,6 +11,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 from collections import OrderedDict
@@ -29,6 +30,7 @@ from . import engine as E
 from . import lens as LZ
 from . import merge as MG
 from . import denoise as DN
+from . import depth as DP
 from .auth import Auth, safe_next, slow_fail
 from .cleanup import Cleanup
 from .geotag import DawarichError, Geotagger
@@ -63,6 +65,7 @@ APP_VERSION = os.environ.get("APP_VERSION") or _app_version()
 (DATA / "originals").mkdir(parents=True, exist_ok=True)
 (DATA / "drafts").mkdir(parents=True, exist_ok=True)
 (DATA / "proxies").mkdir(parents=True, exist_ok=True)
+(DATA / "depth").mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(title="Immich Darkroom")
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=4)
@@ -159,6 +162,9 @@ class Loaded:
         self._maps = None
         self._proxy: dict[int, bytes] = {}
         self.lock = asyncio.Lock()
+        self._depth = None
+        self._lb = None
+        self._dlock = threading.Lock()
 
     @property
     def maps(self):
@@ -173,6 +179,37 @@ class Loaded:
             return None
         H, W = self.img.shape[:2]
         return LZ.profile(self.asset.get("exifInfo") or {}, W, H, lens_id or ln.get("lensId"))
+
+    def depth(self) -> np.ndarray:
+        """depth map for the lens blur (computed once, kept on disk)"""
+        with self._dlock:
+            if self._depth is None:
+                H, W = self.img.shape[:2]
+                lw, lh = DP.lb_size(W, H)
+                p = _depth_path(self.asset)
+                d = DP.decode(p.read_bytes()) if p.exists() else None
+                if d is None or d.shape != (lh, lw):
+                    d = DP.estimate(self.img)
+                    tmp = p.with_suffix(".tmp")
+                    tmp.write_bytes(DP.encode(d))
+                    tmp.replace(p)
+                self._depth = d
+            return self._depth
+
+    def lens_blur(self, recipe: dict) -> np.ndarray | None:
+        """blur layer for the recipe's lens blur (None when off / no model)"""
+        if not E.lens_blur_on(recipe) or not DP.info()["available"]:
+            return None
+        lb = recipe["lensBlur"]
+        key = (lb["amount"], lb["focus"], lb["range"], lb.get("boost", 0))
+        d = self.depth()
+        with self._dlock:
+            if self._lb and self._lb[0] == key:
+                return self._lb[1]
+        lay = E.lens_blur_layer(self.img, d, recipe)
+        with self._dlock:
+            self._lb = (key, lay)
+        return lay
 
     def proxy_payload(self, size: int = PROXY_SIZE) -> bytes:
         if size not in self._proxy:
@@ -215,6 +252,12 @@ def build_proxy(img: np.ndarray, mode: str, full_w: int, full_h: int, size: int)
     body = b"DRK2" + struct.pack("<I", len(hj)) + hj + b"".join(parts)
     co = zlib.compressobj(3, zlib.DEFLATED, 31)  # gzip container -> browser decompresses
     return co.compress(body) + co.flush()
+
+
+def _depth_path(asset: dict) -> Path:
+    key = asset.get("checksum") or asset["id"]
+    name = hashlib.sha1(f"{key}:depth:1".encode()).hexdigest()[:12]
+    return DATA / "depth" / f"{asset['id']}-{name}.png"
 
 
 def _proxy_cache_path(asset: dict, size: int) -> Path:
@@ -809,7 +852,7 @@ async def tile(asset_id: str, body: dict = Body(...)):
         raise HTTPException(400, "region too large")
 
     def work():
-        y = E.render_parallel(ld.img, ld.maps, ld.mode, recipe, scale=scale, region=reg, lens=ld.lens_profile(recipe))
+        y = E.render_parallel(ld.img, ld.maps, ld.mode, recipe, scale=scale, region=reg, lens=ld.lens_profile(recipe), lblur=ld.lens_blur(recipe))
         return E.to_jpeg(y, 92)
 
     async with ld.lock:
@@ -837,6 +880,18 @@ async def lens_info(asset_id: str, w: int, h: int, lensId: str = ""):
         "autoLens": f"{auto.maker}|{auto.model}" if auto else None,
         "profile": LZ.public(prof),
     }
+
+
+@app.get("/api/depth/{asset_id}")
+async def depth_map(asset_id: str):
+    """Depth map for the lens blur preview: 8-bit PNG (255 = near), at the
+    blur's working size, in source orientation."""
+    inf = DP.info()
+    if not inf["available"]:
+        raise HTTPException(503, inf["reason"])
+    ld = await load(asset_id)
+    d = await run_in_threadpool(ld.depth)
+    return Response(DP.encode(d), media_type="image/png", headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/lens-search")
@@ -1132,7 +1187,7 @@ async def _export(asset_id: str, body: dict, cache: bool = True, draft: dict | N
     uid = uuid.uuid4().hex
 
     def work():
-        y = E.render_parallel(ld.img, ld.maps, ld.mode, recipe, scale=1.0, lens=ld.lens_profile(recipe))
+        y = E.render_parallel(ld.img, ld.maps, ld.mode, recipe, scale=1.0, lens=ld.lens_profile(recipe), lblur=ld.lens_blur(recipe))
         h, w = y.shape[:2]
         if fmt == "tiff":
             out, ext, mime = E.to_tiff16(y), "tif", "image/tiff"
@@ -1314,7 +1369,7 @@ class Downloads:
         uid = uuid.uuid4().hex
 
         def work():
-            y = E.render_parallel(ld.img, ld.maps, ld.mode, recipe, scale=1.0, lens=ld.lens_profile(recipe))
+            y = E.render_parallel(ld.img, ld.maps, ld.mode, recipe, scale=1.0, lens=ld.lens_profile(recipe), lblur=ld.lens_blur(recipe))
             if opts["long"]:
                 y = E.resize_long(y, opts["long"])
             wm = opts.get("watermark") or {}
@@ -1504,7 +1559,7 @@ class Merges:
         self.lock = asyncio.Lock()
 
     def public(self, j: dict) -> dict:
-        return {k: j.get(k) for k in ("id", "kind", "state", "progress", "step", "error", "newId", "name", "newIds", "done", "total", "device")}
+        return {k: j.get(k) for k in ("id", "kind", "state", "progress", "step", "error", "newId", "name", "newIds", "done", "total", "device", "fellBack")}
 
     def start(self, kind: str, ids: list[str], opts: dict) -> dict:
         for k in [k for k, j in self.jobs.items() if time.time() - j["t"] > 7200]:
@@ -1628,6 +1683,9 @@ class Merges:
             def prog(f, t="", base=base, span=span, n=n):
                 j["progress"] = round(base + span * (0.1 + 0.75 * float(f)), 3)
                 j["step"] = f"Foto {n + 1} von {len(src_ids)}: {t or 'Entrauschen…'}"
+                j["device"] = DN.info().get("device")
+                if DN.info().get("fellBack"):
+                    j["fellBack"] = True
 
             prog(0, "wird geladen…")
             data = await original_bytes(a)

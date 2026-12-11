@@ -35,6 +35,11 @@ RUN pip install --no-cache-dir -r requirements.txt \
     fi
 
 COPY --from=model /out/ /app/models/
+# depth model for the lens blur: Depth Anything V2 Small (Apache-2.0), ONNX
+# export by fabio-sim/Depth-Anything-ONNX (MIT) - a data file, pinned by hash
+ADD --chmod=644 --checksum=sha256:46c4e8eeda3a27f34701831b6a2ec7753d7b38779b215acb5633424703deed8f \
+    https://github.com/fabio-sim/Depth-Anything-ONNX/releases/download/v2.0.0/depth_anything_v2_vits_dynamic.onnx \
+    /app/models/depth_anything_v2_vits.onnx
 COPY app ./app
 COPY static ./static
 
@@ -43,6 +48,7 @@ ENV DATA_DIR=/data \
     CACHE_MB=2000 \
     MEM_IMAGES=2 \
     DENOISE_MODEL=/app/models/scunet_real_256.onnx \
+    DEPTH_MODEL=/app/models/depth_anything_v2_vits.onnx \
     DARKROOM_VARIANT=${VARIANT} \
     PYTHONUNBUFFERED=1
 VOLUME /data

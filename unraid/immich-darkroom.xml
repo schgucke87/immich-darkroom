@@ -6,7 +6,7 @@
   <Network>bridge</Network>
   <Shell>bash</Shell>
   <Privileged>false</Privileged>
-  <Overview>Fotos aus Immich wie in Lightroom entwickeln (RAW, Belichtung, Kurven, HSL, Color Grading, Zuschnitt …). Das Original bleibt unverändert; die Bearbeitung wird als neues Foto im Stapel über dem Original gespeichert. KI-Entrauschen mit NVIDIA-Grafikkarte: Repository auf ghcr.io/schgucke87/immich-darkroom:latest-cuda ändern, bei „Extra Parameters“ --runtime=nvidia eintragen und unten die GPU-ID setzen (Plugin „Nvidia-Driver“ nötig; GTX 10xx braucht einen Treiber bis Version 580).</Overview>
+  <Overview>Fotos aus Immich wie in Lightroom entwickeln (RAW, Belichtung, Kurven, HSL, Color Grading, Zuschnitt …). Das Original bleibt unverändert; die Bearbeitung wird als neues Foto im Stapel über dem Original gespeichert. Mit KI-Entrauschen und Objektivunschärfe (Bokeh). KI-Entrauschen mit NVIDIA-Grafikkarte: Repository auf ghcr.io/schgucke87/immich-darkroom:latest-cuda ändern, bei „Extra Parameters“ --runtime=nvidia eintragen und unten die GPU-ID setzen (Plugin „Nvidia-Driver“ nötig; GTX 10xx braucht einen Treiber bis Version 580).</Overview>
   <Category>MediaApp:Photos</Category>
   <WebUI>http://[IP]:[PORT:8080]/</WebUI>
   <Icon>https://raw.githubusercontent.com/schgucke87/immich-darkroom/main/static/icons/unraid.png</Icon>

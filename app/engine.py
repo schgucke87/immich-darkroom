@@ -44,6 +44,11 @@ SIGMA_TEXTURE = 0.0015
 SIGMA_CLARITY = 0.012
 SIGMA_BASE = 0.04
 
+# lens blur: working size (long edge) and largest blur radius (fraction of the
+# long edge at amount 100)
+LB_EDGE = 1024
+LB_MAX = 0.025
+
 # HSL band centres (Oklab hue, degrees): red orange yellow green aqua blue purple magenta
 HSL_CENTERS = [20.0, 50.0, 100.0, 140.0, 190.0, 250.0, 290.0, 335.0]
 
@@ -79,6 +84,7 @@ def default_recipe(mode: str = "raw") -> dict:
                      "persp": {"v": 0, "h": 0, "aspect": 0, "scale": 100, "x": 0, "y": 0}},
         "lens": {"profile": False, "lensId": None, "distortion": 100, "vignette": 100, "ca": True,
                  "manual": 0, "manualVig": 0, "fringeR": 0, "fringeB": 0},
+        "lensBlur": {"amount": 0, "focus": 50, "range": 20, "boost": 0, "fx": None, "fy": None},
         "masks": [],
         "spots": [],
     }
@@ -513,6 +519,82 @@ def lens_uv(u, v, ctx):
     return [(ur, vr), (u, v), (ub, vb)], gain
 
 
+def lens_blur_on(r: dict) -> bool:
+    return (r.get("lensBlur") or {}).get("amount", 0) > 0
+
+
+def lb_coc(depth: np.ndarray, lb: dict, L: int) -> np.ndarray:
+    """blur radius in working pixels from the depth (0..1, 1 = near): grows
+    linearly with the disparity distance from the focal range"""
+    max_r = float(lb["amount"]) / 100.0 * LB_MAX * L
+    half = float(lb["range"]) / 100.0 * 0.5
+    dd = np.abs(depth - np.float32(lb["focus"] / 100.0)) - np.float32(half)
+    return (max_r * np.clip(dd / 0.35, 0.0, 1.0)).astype(np.float32)
+
+
+def lb_boost(Y: np.ndarray, boost: float) -> np.ndarray:
+    """sample weight of bright pixels: light sources become bokeh discs"""
+    return (1.0 + boost / 100.0 * 8.0 * smoothstep(1.0, 4.0, Y)).astype(np.float32)
+
+
+def _disk(r: float) -> np.ndarray:
+    n = int(math.ceil(r + 0.5))
+    y, x = np.mgrid[-n : n + 1, -n : n + 1].astype(np.float32)
+    return np.clip(r + 0.5 - np.hypot(x, y), 0.0, 1.0)
+
+
+def lens_blur_layer(img: np.ndarray, depth: np.ndarray, recipe: dict) -> np.ndarray:
+    """Background (and foreground) blur from a depth map, like a wide open
+    lens.  Works at the depth map's size (long edge LB_EDGE): returns RGBA with
+    the blurred photo and how much of it to use (alpha); in focus alpha = 0 so
+    the full-resolution photo stays.
+
+    For each pixel the photo is averaged over a disc of its own blur radius
+    (several radii, interpolated); samples that are sharper than about half that
+    radius do not count, so a subject in focus does not bleed into the blurred
+    background.  shader.js does the same as a gather with mip-mapped samples."""
+    lb = recipe["lensBlur"]
+    lh, lw = depth.shape[:2]
+    wk = img if img.shape[:2] == (lh, lw) else cv2.resize(img, (lw, lh), interpolation=cv2.INTER_AREA)
+    wk = np.ascontiguousarray(wk, np.float32)
+    d = depth.astype(np.float32) / 255.0 if depth.dtype == np.uint8 else depth.astype(np.float32)
+    coc = lb_coc(d, lb, max(lw, lh))
+    wb = lb_boost(wk @ YC, float(lb.get("boost", 0)))
+    top = float(coc.max())
+    out = wk.copy()
+    prev_r, prev = 0.0, wk
+    r = 1.0
+    while prev_r < top:
+        k = _disk(r)
+        w = (smoothstep(0.3 * r, 0.6 * r, coc) * wb).astype(np.float32)
+        num = cv2.filter2D(wk * w[..., None], -1, k, borderType=cv2.BORDER_REFLECT)
+        den = cv2.filter2D(w, -1, k, borderType=cv2.BORDER_REFLECT)
+        cur = np.where(den[..., None] > 1e-6, num / np.maximum(den, 1e-6)[..., None], wk)
+        sel = (coc > prev_r) & (coc <= r)
+        if r >= top:
+            sel = coc > prev_r
+        t = np.clip((coc - prev_r) / (r - prev_r), 0, 1)[..., None]
+        out = np.where(sel[..., None], prev + (cur - prev) * t, out)
+        prev_r, prev = r, cur
+        r *= 1.5
+    a = smoothstep(0.25, 1.5, coc)
+    return np.concatenate([out, a[..., None]], axis=-1).astype(np.float32)
+
+
+def apply_lens_blur(rgb, lt, layer, uv, gain):
+    """mix the blur layer in (sampled at the lens-corrected position)"""
+    lh, lw = layer.shape[:2]
+    xs = (uv[0] * lw - 0.5).astype(np.float32)
+    ys = (uv[1] * lh - 0.5).astype(np.float32)
+    s = cv2.remap(layer, xs, ys, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    b = s[..., :3] if gain is None else s[..., :3] * gain[..., None]
+    a = s[..., 3]
+    rgb = rgb + (b - rgb) * a[..., None]
+    # the texture map follows the blurred photo (no fine detail is left there)
+    lt = lt + (np.log2(np.maximum(b @ YC, 2.0**-20)) - lt) * a
+    return rgb.astype(np.float32), lt.astype(np.float32)
+
+
 def sample(img, maps, uvs, gain):
     """Sample the photo and the blur maps at lens-corrected positions."""
     H, W = img.shape[:2]
@@ -808,6 +890,7 @@ def render(
     spatial: bool = True,
     ref_long_edge: int | None = None,
     lens: dict | None = None,
+    lblur: np.ndarray | None = None,
 ) -> np.ndarray:
     """Develop `img` (linear Rec.2020, already at the resolution to sample
     from) with `recipe`.  `scale` = output pixels per source pixel.  Returns
@@ -834,6 +917,8 @@ def render(
     rgb, lt, lc, lb, inside = sample(img, maps, uvs, gain)
     if r.get("spots"):
         rgb, lt, lc, lb = apply_spots(img, maps, r["spots"], cu, cv, lctx, rgb, lt, lc, lb, W, H)
+    if lblur is not None and lens_blur_on(r):
+        rgb, lt = apply_lens_blur(rgb, lt, lblur, uvs[1], gain)
     loc = local_totals(r, mode, cu, cv, rgb, W, H)
     col = lambda x: x[..., None] if np.ndim(x) else x
     oscale = scale  # output px per source px
@@ -970,7 +1055,8 @@ def render(
     return y.astype(np.float32)
 
 
-def render_parallel(img, maps, mode, recipe, scale=1.0, region=None, workers=None, ref_long_edge=None, lens=None):
+def render_parallel(img, maps, mode, recipe, scale=1.0, region=None, workers=None, ref_long_edge=None, lens=None,
+                    lblur=None):
     """render() split into horizontal strips rendered in threads (numpy and
     OpenCV release the GIL).  Spatial ops get padding per strip, so the result
     matches a single render()."""
@@ -987,7 +1073,7 @@ def render_parallel(img, maps, mode, recipe, scale=1.0, region=None, workers=Non
     bounds = [y0 + rows * i // n for i in range(n + 1)]
     jobs = [(x0, bounds[i], x1, bounds[i + 1]) for i in range(n)]
     with cf.ThreadPoolExecutor(workers) as ex:
-        parts = list(ex.map(lambda reg: render(img, maps, mode, r, scale, reg, True, ref_long_edge, lens), jobs))
+        parts = list(ex.map(lambda reg: render(img, maps, mode, r, scale, reg, True, ref_long_edge, lens, lblur), jobs))
     return np.concatenate(parts, axis=0)
 
 

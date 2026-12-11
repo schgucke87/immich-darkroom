@@ -36,6 +36,8 @@ Sie greift über die Immich-API auf deine Bibliothek zu. Das **Original bleibt i
 - **Zusammenfügen:** HDR aus Belichtungsreihen und Panoramen – als neues lineares DNG in Immich
 - **KI-Entrauschen:** neuronales Netz (SCUNet) auf der NVIDIA-Grafikkarte oder dem Prozessor,
   Ergebnis als „…-Enhanced-NR.dng“ wie in Lightroom
+- **Objektivunschärfe (Bokeh):** Hintergrund (und Vordergrund) nachträglich unscharf wie mit
+  offener Blende – Tiefe per KI aus dem Foto geschätzt, Fokuspunkt per Klick, live in der Vorschau
 - **Zuschneiden & Ausrichten:** freies und festes Seitenverhältnis, Gerade-Ausrichten mit automatischer Begrenzung, 90°-Drehen, Spiegeln
 - Vorher/Nachher, Verlauf mit Rückgängig/Wiederholen, Vorgaben (eigene speichern), Einstellungen kopieren/einfügen, Histogramm mit Clipping-Anzeige
 - Automatische Entwürfe: Ungespeicherte Änderungen bleiben pro Foto erhalten, auch nach einem
@@ -116,7 +118,27 @@ Gerechnet wird mit onnxruntime:
   3. `DENOISE_GPU_MB` (Standard 1500) begrenzt den Grafikspeicher; bei 2 GB so lassen.
 
   Klappt der Start auf der Grafikkarte nicht, rechnet Darkroom automatisch auf dem Prozessor
-  weiter; der Grund steht im Container-Log („CUDA session failed“).
+  weiter; der Grund steht im Container-Log („CUDA session failed“). Geht der Grafikkarte
+  *während* des Entrauschens der Speicher aus (oder meldet der Treiber einen Fehler), wird das
+  Foto ohne Abbruch auf dem Prozessor fertig gerechnet und alle weiteren ebenfalls; der Dialog
+  zeigt dann „CPU – GPU-Speicher reichte nicht“, im Log steht „GPU failed during denoise“.
+
+## Objektivunschärfe (Bokeh)
+
+Unter *Effekte → Objektivunschärfe* (wie „Objektivunschärfe“ in Lightroom). Beim ersten Einschalten
+schätzt ein neuronales Netz die Tiefe des Fotos (**Depth Anything V2 Small**, Apache-2.0, auf dem
+Prozessor, ca. 1–3 s, danach im Cache). Daraus wird pro Pixel berechnet, wie stark es
+verschwimmt – wie bei einem echten Objektiv wächst die Unschärfe mit dem Abstand zur Schärfeebene,
+nach hinten und nach vorne.
+
+- **⌖ Fokus:** ins Bild klicken – diese Stelle (und alles in derselben Entfernung) bleibt scharf.
+- **Unschärfe:** wie weit die Blende „offen“ ist. **Fokusebene:** Entfernung der Schärfe
+  (0 = ganz hinten, 100 = ganz vorne). **Fokusbereich:** wie tief der scharfe Bereich ist.
+- **Bokeh-Lichter:** helle Punkte (Lichter, Reflexe) werden zu runden, leuchtenden Scheiben.
+- **Tiefe:** zeigt die Tiefenkarte (hell = nah); grün ist, was scharf bleibt.
+
+Das scharfe Motiv „blutet“ nicht in den unscharfen Hintergrund. An sehr feinen Kanten (Haare)
+kann die geschätzte Tiefe ungenau sein – dann hilft ein größerer Fokusbereich.
 
 ## Schnelles Laden
 
@@ -388,6 +410,7 @@ Browser (WebGL2-Vorschau)  ⇄  FastAPI-Backend (Python)  ⇄  Immich-API
                                ├─ lensfun: Objektivprofile
                                ├─ OpenCV: HDR/Panorama (merge.py), Upright
                                ├─ onnxruntime (CPU/CUDA): KI-Entrauschen (denoise.py)
+                               ├─ onnxruntime: Tiefenschätzung für die Objektivunschärfe (depth.py)
                                └─ exiftool: Metadaten übernehmen
 ```
 
@@ -411,7 +434,9 @@ Alben, `tests/flags.mjs` für Bewertungen und Clipping, `tests/optics.mjs` für 
 `tests/local.mjs` für Masken und Reparieren, `tests/manage.mjs` für Vergleichen, Stichwörter und
 Export, `tests/merge.mjs` für HDR/Panorama (Testmaterial aus `tests/make_merge_set.py`) und
 `tests/denoise.mjs` fürs KI-Entrauschen – dafür reicht jedes ONNX-Modell mit Eingang N×3×256×256
-in `DENOISE_MODEL`).
+in `DENOISE_MODEL`; `tests/denoise_fallback.py` prüft den Wechsel auf den Prozessor bei einem
+GPU-Fehler – und `tests/lensblur.mjs` für die Objektivunschärfe, die mit jedem ONNX-Modell
+N×3×H×W → N×H×W in `DEPTH_MODEL` läuft und Vorschau und Server-Ergebnis vergleicht).
 
 ## Grenzen / Ideen für später
 

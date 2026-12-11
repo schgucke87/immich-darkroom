@@ -468,7 +468,7 @@ export async function denoiseDialog(ids, { current = false } = {}) {
     const poll = async () => {
       try { job = await C.api(`/api/merge/${job.id}`); } catch (e) { status.textContent = e.message; return; }
       prog.firstChild.style.width = `${Math.round(job.progress * 100)}%`;
-      status.textContent = job.state === 'failed' ? `Fehlgeschlagen: ${job.error}` : `${job.step}${job.device === 'gpu' ? ' (GPU)' : job.device === 'cpu' ? ' (CPU)' : ''}`;
+      status.textContent = job.state === 'failed' ? `Fehlgeschlagen: ${job.error}` : `${job.step}${job.device === 'gpu' ? ' (GPU)' : job.device === 'cpu' ? (job.fellBack ? ' (CPU – GPU-Speicher reichte nicht)' : ' (CPU)') : ''}`;
       if (job.state === 'done') {
         prog.firstChild.style.width = '100%';
         status.textContent = job.total > 1 ? `Fertig: ${job.total} Fotos entrauscht.` : `Fertig: ${job.name} ist in Immich.`;

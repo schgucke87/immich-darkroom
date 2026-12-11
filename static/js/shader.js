@@ -44,6 +44,10 @@ uniform sampler2D uPar, uBr0, uBr1;
 uniform int uMaskN, uSpotN, uMkShow;
 uniform vec2 uSrcAsp;    // (W, H) / long edge
 uniform float uTemp, uTint;
+// lens blur: blurred layer (rgb, alpha) and depth map, see engine.lens_blur_layer
+uniform sampler2D uLbTex, uDepth;
+uniform int uLbOn, uDepthShow;
+uniform vec3 uLbP;       // focus, half focal range, max radius (working px)
 
 out vec4 outColor;
 
@@ -240,6 +244,14 @@ void main(){
     lb = mix(lb, texture(uLb, sg).r + lg, wgt);
   }
 
+  // ---- lens blur
+  if (uLbOn == 1) {
+    vec4 bl = texture(uLbTex, ug);
+    vec3 bb = bl.rgb * vg;
+    rgb = mix(rgb, bb, bl.a);
+    lt = mix(lt, log2(max(dot(bb, YC), exp2(-20.0))), bl.a);
+  }
+
   // ---- masks: global settings + weighted mask adjustments
   float ev = uEV, con = uContrast, hl = uHL, sh = uSH, whi = uWhites, blk = uBlacks;
   float temp = uTemp, tint = uTint, sat = uSat, clar = uClar, dhz = uDehaze, tex = uTex;
@@ -327,10 +339,82 @@ void main(){
   }
   y = clamp(y, 0.0, 1.0);
   if (uMkShow >= 0) y = mix(y, vec3(1.0, 0.12, 0.12), 0.55 * maskW(uMkShow, P, uv, lum));
+  if (uDepthShow == 1) {
+    float dv = texture(uDepth, ug).r;
+    float c = uLbP.z * clamp((abs(dv - uLbP.x) - uLbP.y) / 0.35, 0.0, 1.0);
+    y = mix(vec3(0.08 + 0.84 * dv), vec3(0.3, 0.9, 0.45), 0.55 * (1.0 - smoothstep(0.25, 1.5, c)));
+  }
   if ((uClip & 1) != 0 && max(y.r, max(y.g, y.b)) >= 0.998) y = vec3(1.0, 0.1, 0.1);
   else if ((uClip & 2) != 0 && max(y.r, max(y.g, y.b)) <= 0.004) y = vec3(0.15, 0.4, 1.0);
   outColor = vec4(y, 1.0);
 }`;
+
+// lens blur pass 1: photo at the working size (area average, like
+// cv2.INTER_AREA) + blur radius from the depth map in alpha
+const FS_LB_PREP = `#version 300 es
+precision highp float;
+precision highp sampler2D;
+uniform sampler2D uSrc, uDepth;
+uniform vec2 uSrcSize, uOutSize;
+uniform vec3 uLbP;
+out vec4 outColor;
+void main(){
+  vec2 o = floor(gl_FragCoord.xy);
+  vec2 sc = uSrcSize / uOutSize;
+  vec2 a = o * sc, b = (o + 1.0) * sc;
+  vec3 acc = vec3(0.0); float wsum = 0.0;
+  for (int j = 0; j < 12; j++) {
+    float y = floor(a.y) + float(j);
+    if (y >= b.y) break;
+    float wy = min(b.y, y + 1.0) - max(a.y, y);
+    for (int i = 0; i < 12; i++) {
+      float x = floor(a.x) + float(i);
+      if (x >= b.x) break;
+      float w = (min(b.x, x + 1.0) - max(a.x, x)) * wy;
+      acc += texelFetch(uSrc, ivec2(min(vec2(x, y), uSrcSize - 1.0)), 0).rgb * w;
+      wsum += w;
+    }
+  }
+  float d = texelFetch(uDepth, ivec2(o), 0).r;
+  float coc = uLbP.z * clamp((abs(d - uLbP.x) - uLbP.y) / 0.35, 0.0, 1.0);
+  outColor = vec4(acc / max(wsum, 1e-6), coc);
+}`;
+
+// lens blur pass 2: gather over a disc of the pixel's own radius (golden-angle
+// spiral, mip-mapped samples); sharper samples do not count
+const FS_LB_BLUR = `#version 300 es
+precision highp float;
+precision highp sampler2D;
+uniform sampler2D uW;
+uniform vec2 uOutSize;
+uniform float uBoost;
+out vec4 outColor;
+const vec3 YC = vec3(0.2627, 0.6780, 0.0593);
+const int N = 64;
+void main(){
+  vec2 c = gl_FragCoord.xy;
+  vec4 c0 = textureLod(uW, c / uOutSize, 0.0);
+  float R = c0.a;
+  if (R < 0.25) { outColor = vec4(c0.rgb, 0.0); return; }
+  float lod = log2(max(1.0, R * 0.2216));
+  vec3 acc = vec3(0.0); float ws = 0.0;
+  for (int i = 0; i < N; i++) {
+    float t = (float(i) + 0.5) / float(N);
+    float an = float(i) * 2.39996323;
+    vec2 p = (c + R * sqrt(t) * vec2(cos(an), sin(an))) / uOutSize;
+    vec4 s0 = textureLod(uW, p, 0.0);
+    float w = smoothstep(0.3 * R, 0.6 * R, s0.a) * (1.0 + uBoost * 8.0 * smoothstep(1.0, 4.0, dot(s0.rgb, YC)));
+    acc += textureLod(uW, p, lod).rgb * w;
+    ws += w;
+  }
+  vec3 rgb = ws > 1e-6 ? acc / ws : c0.rgb;
+  outColor = vec4(rgb, smoothstep(0.25, 1.5, R));
+}`;
+
+/** lens blur parameters (see engine.lb_coc): focus, half range, max radius in working px */
+export function lbParams(lb, L) {
+  return [(lb.focus ?? 50) / 100, ((lb.range ?? 20) / 100) * 0.5, ((lb.amount || 0) / 100) * 0.025 * L];
+}
 
 function compile(gl, type, src) {
   const s = gl.createShader(type);
@@ -385,13 +469,31 @@ export class Renderer {
     const gl = canvas.getContext('webgl2', { preserveDrawingBuffer: true, antialias: false, premultipliedAlpha: false });
     if (!gl) throw new Error('WebGL2 wird von diesem Browser nicht unterstützt');
     this.gl = gl;
-    gl.getExtension('EXT_color_buffer_float');
-    const p = gl.createProgram();
-    gl.attachShader(p, compile(gl, gl.VERTEX_SHADER, VS));
-    gl.attachShader(p, compile(gl, gl.FRAGMENT_SHADER, FS));
-    gl.linkProgram(p);
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    // float render targets: needed for the lens blur passes
+    this.lbOk = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
+    const link = (fs) => {
+      const q = gl.createProgram();
+      gl.attachShader(q, compile(gl, gl.VERTEX_SHADER, VS));
+      gl.attachShader(q, compile(gl, gl.FRAGMENT_SHADER, fs));
+      gl.bindAttribLocation(q, 0, 'aPos');
+      gl.linkProgram(q);
+      if (!gl.getProgramParameter(q, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(q));
+      return q;
+    };
+    const p = link(FS);
     this.prog = p;
+    this.lbProgs = null;
+    if (this.lbOk) {
+      try {
+        const prep = link(FS_LB_PREP), blur = link(FS_LB_BLUR);
+        const uni = (q, names) => Object.fromEntries(names.map((n) => [n, gl.getUniformLocation(q, n)]));
+        this.lbProgs = {
+          prep, blur,
+          up: uni(prep, ['uSrc', 'uDepth', 'uSrcSize', 'uOutSize', 'uLbP']),
+          ub: uni(blur, ['uW', 'uOutSize', 'uBoost']),
+        };
+      } catch (e) { console.warn('lens blur unavailable', e); this.lbOk = false; }
+    }
     const vbo = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
@@ -415,6 +517,79 @@ export class Renderer {
     this.localKey = null;
     const mid = new Uint8Array([128, 128, 128, 128]);
     this.setBrush(mid, mid, 1, 1);
+    this.depth = null;
+    this.lbKey = '';
+    this.lb = null;
+    this.setDepth(null);
+    this._tex('lb', 12, gl.RGBA16F, gl.RGBA, gl.FLOAT, 1, 1, new Float32Array(4), gl.LINEAR);
+  }
+
+  /** depth map for the lens blur: {w, h, data: Uint8Array (255 = near)} or null */
+  setDepth(d) {
+    const gl = this.gl;
+    this.depth = d;
+    this.lbKey = '';
+    this._tex('depth', 11, gl.R8, gl.RED, gl.UNSIGNED_BYTE, d ? d.w : 1, d ? d.h : 1, d ? d.data : new Uint8Array(1), gl.LINEAR);
+    this.depthSeq = (this.depthSeq || 0) + 1;
+  }
+
+  /** lens blur layer (two passes into float textures); false when off */
+  _updateLb(recipe) {
+    const lb = recipe.lensBlur;
+    if (!lb || !(lb.amount > 0) || !this.depth || !this.lbProgs) return false;
+    const key = JSON.stringify([lb.amount, lb.focus, lb.range, lb.boost, this.depthSeq, this.pxSeq]);
+    if (key === this.lbKey) return true;
+    const gl = this.gl, P = this.lbProgs;
+    const { w, h } = this.depth;
+    if (!this.lb || this.lb.w !== w || this.lb.h !== h) {
+      if (this.lb) { gl.deleteTexture(this.lb.wt); gl.deleteFramebuffer(this.lb.fw); gl.deleteFramebuffer(this.lb.fb); }
+      const levels = Math.floor(Math.log2(Math.max(w, h))) + 1;
+      const wt = gl.createTexture();
+      gl.activeTexture(gl.TEXTURE13);
+      gl.bindTexture(gl.TEXTURE_2D, wt);
+      gl.texStorage2D(gl.TEXTURE_2D, levels, gl.RGBA16F, w, h);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      this._tex('lb', 12, gl.RGBA16F, gl.RGBA, gl.FLOAT, w, h, null, gl.LINEAR);
+      const fw = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fw);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, wt, 0);
+      const fb = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.tex.lb, 0);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        this.lbProgs = null; this.lbOk = false;
+        return false;
+      }
+      this.lb = { w, h, wt, fw, fb };
+    }
+    gl.bindVertexArray(this.vao);
+    gl.viewport(0, 0, w, h);
+    // pass 1: working image + radius
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.lb.fw);
+    gl.useProgram(P.prep);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.tex.src);
+    gl.activeTexture(gl.TEXTURE11); gl.bindTexture(gl.TEXTURE_2D, this.tex.depth);
+    gl.uniform1i(P.up.uSrc, 0); gl.uniform1i(P.up.uDepth, 11);
+    gl.uniform2f(P.up.uSrcSize, this.px.w, this.px.h);
+    gl.uniform2f(P.up.uOutSize, w, h);
+    gl.uniform3fv(P.up.uLbP, lbParams(lb, Math.max(w, h)));
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.activeTexture(gl.TEXTURE13); gl.bindTexture(gl.TEXTURE_2D, this.lb.wt);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    // pass 2: gather
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.lb.fb);
+    gl.useProgram(P.blur);
+    gl.uniform1i(P.ub.uW, 13);
+    gl.uniform2f(P.ub.uOutSize, w, h);
+    gl.uniform1f(P.ub.uBoost, (lb.boost || 0) / 100);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    this.lbKey = key;
+    return true;
   }
 
   /** masks + spots -> parameter texture (see maskW / spot loop in the shader) */
@@ -497,6 +672,7 @@ export class Renderer {
     this._tex('c', 2, gl.R16F, gl.RED, gl.HALF_FLOAT, px.qw, px.qh, px.c, gl.LINEAR);
     this._tex('b', 3, gl.R16F, gl.RED, gl.HALF_FLOAT, px.qw, px.qh, px.b, gl.LINEAR);
     this.lutKey = '';
+    this.pxSeq = (this.pxSeq || 0) + 1;
   }
 
   _setLut(curve) {
@@ -526,6 +702,7 @@ export class Renderer {
     const px = this.px;
     if (!px) return;
     const geo = opts.geometry || recipe.geometry;
+    const lbOn = this._updateLb(recipe);
     const W = opts.target ? opts.target.w : this.canvas.width;
     const H = opts.target ? opts.target.h : this.canvas.height;
     gl.bindFramebuffer(gl.FRAMEBUFFER, opts.target ? opts.target.fbo : null);
@@ -534,8 +711,8 @@ export class Renderer {
     gl.bindVertexArray(this.vao);
     this._setLut(recipe.curve);
     this._setLocal(recipe);
-    const names = ['src', 't', 'c', 'b', 'lut', 'lensA', 'lensB', null, 'par', 'br0', 'br1'];
-    const unames = ['uSrc', 'uLt', 'uLc', 'uLb', 'uLut', 'uLensA', 'uLensB', null, 'uPar', 'uBr0', 'uBr1'];
+    const names = ['src', 't', 'c', 'b', 'lut', 'lensA', 'lensB', null, 'par', 'br0', 'br1', 'depth', 'lb'];
+    const unames = ['uSrc', 'uLt', 'uLc', 'uLb', 'uLut', 'uLensA', 'uLensB', null, 'uPar', 'uBr0', 'uBr1', 'uDepth', 'uLbTex'];
     names.forEach((n, i) => {
       if (!n) return;
       gl.activeTexture(gl.TEXTURE0 + i);
@@ -545,6 +722,9 @@ export class Renderer {
     gl.uniform1i(this.u.uMaskN, this.maskN);
     gl.uniform1i(this.u.uSpotN, this.spotN);
     gl.uniform1i(this.u.uMkShow, opts.showMask ?? -1);
+    gl.uniform1i(this.u.uLbOn, lbOn ? 1 : 0);
+    gl.uniform1i(this.u.uDepthShow, opts.showDepth && this.depth ? 1 : 0);
+    gl.uniform3fv(this.u.uLbP, lbParams(recipe.lensBlur || {}, this.depth ? Math.max(this.depth.w, this.depth.h) : 1));
     const Ls = Math.max(px.w, px.h);
     gl.uniform2f(this.u.uSrcAsp, px.w / Ls, px.h / Ls);
     gl.uniform1f(this.u.uTemp, recipe.temp);
