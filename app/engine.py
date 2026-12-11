@@ -75,7 +75,12 @@ def default_recipe(mode: str = "raw") -> dict:
         "nr": {"luma": 0, "color": 25 if raw else 0},
         "vignette": {"amount": 0, "midpoint": 50, "feather": 50},
         "grain": {"amount": 0, "size": 25},
-        "geometry": {"rot": 0, "flip": False, "angle": 0.0, "crop": [0.0, 0.0, 1.0, 1.0]},
+        "geometry": {"rot": 0, "flip": False, "angle": 0.0, "crop": [0.0, 0.0, 1.0, 1.0],
+                     "persp": {"v": 0, "h": 0, "aspect": 0, "scale": 100, "x": 0, "y": 0}},
+        "lens": {"profile": False, "lensId": None, "distortion": 100, "vignette": 100, "ca": True,
+                 "manual": 0, "manualVig": 0, "fringeR": 0, "fringeB": 0},
+        "masks": [],
+        "spots": [],
     }
 
 
@@ -373,12 +378,37 @@ def output_size(src_w: int, src_h: int, geo: dict, scale: float = 1.0) -> tuple[
     return max(1, round(cw * w1 * scale)), max(1, round(ch * h1 * scale))
 
 
-def source_coords(src_w, src_h, geo, out_w, out_h, region=None):
-    """For every output pixel: (x, y) float pixel coordinates in the *source*
-    image.  region = (x0, y0, x1, y1) in output pixels (default: all)."""
+DEFAULT_PERSP = {"v": 0, "h": 0, "aspect": 0, "scale": 100, "x": 0, "y": 0}
+
+
+def forward_matrix(geo: dict) -> np.ndarray:
+    """Straighten + perspective (Transform) in centred coordinates, units of
+    half the long edge.  Mirrored in static/js/geo.js (forwardMatrix)."""
+    p = {**DEFAULT_PERSP, **(geo.get("persp") or {})}
+    kv, kh = p["v"] / 100.0 * 0.5, -p["h"] / 100.0 * 0.5
+    a = math.radians(float(geo["angle"]))
+    c, s = math.cos(a), math.sin(a)
+    sa, sc = 2.0 ** (p["aspect"] / 100.0 * 0.5), p["scale"] / 100.0
+    Hm = np.array([[1, 0, 0], [0, 1, 0], [kh, kv, 1]], np.float64)
+    Rm = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]], np.float64)
+    Am = np.array([[sa * sc, 0, p["x"] / 100.0], [0, sc / sa, p["y"] / 100.0], [0, 0, 1]], np.float64)
+    return Am @ Rm @ Hm
+
+
+def geo_matrix(geo: dict, w1: float, h1: float) -> np.ndarray:
+    """p (oriented output px, before crop) -> o (oriented image px), homogeneous."""
+    L = max(w1, h1)
+    K = np.array([[2 / L, 0, -w1 / L], [0, 2 / L, -h1 / L], [0, 0, 1]], np.float64)
+    Ki = np.array([[L / 2, 0, w1 / 2], [0, L / 2, h1 / 2], [0, 0, 1]], np.float64)
+    return Ki @ np.linalg.inv(forward_matrix(geo)) @ K
+
+
+def source_uv(src_w, src_h, geo, out_w, out_h, region=None):
+    """For every output pixel: normalised (u, v) in the *source* image, before
+    lens correction ("corrected" coordinates - masks and spots live here).
+    region = (x0, y0, x1, y1) in output pixels (default: all)."""
     rot = geo["rot"] % 4
     flip = bool(geo["flip"])
-    ang = math.radians(float(geo["angle"]))
     cx, cy, cw, ch = geo["crop"]
     w1, h1 = oriented_dims(src_w, src_h, rot)
     x0, y0, x1, y1 = region or (0, 0, out_w, out_h)
@@ -388,18 +418,102 @@ def source_coords(src_w, src_h, geo, out_w, out_h, region=None):
     # crop -> oriented image pixels
     px = (cx + cw * U) * w1
     py = (cy + ch * V) * h1
-    # straighten: rotate around centre of oriented image
-    c, s = math.cos(ang), math.sin(ang)
-    dx, dy = px - w1 / 2, py - h1 / 2
-    qx = c * dx + s * dy + w1 / 2
-    qy = -s * dx + c * dy + h1 / 2
+    # straighten + transform (homography)
+    M = geo_matrix(geo, w1, h1).astype(np.float32)
+    w = M[2, 0] * px + M[2, 1] * py + M[2, 2]
+    qx = (M[0, 0] * px + M[0, 1] * py + M[0, 2]) / w
+    qy = (M[1, 0] * px + M[1, 1] * py + M[1, 2]) / w
     # normalised oriented coords -> undo clockwise 90deg rotations
     u, v = qx / w1, qy / h1
     for _ in range(rot):
         u, v = v, 1.0 - u
     if flip:
         u = 1.0 - u
+    return u.astype(np.float32), v.astype(np.float32), U, V
+
+
+def source_coords(src_w, src_h, geo, out_w, out_h, region=None):
+    """Like source_uv, in source pixels (no lens correction)."""
+    u, v, U, V = source_uv(src_w, src_h, geo, out_w, out_h, region)
     return u * src_w - 0.5, v * src_h - 0.5, U, V
+
+
+# ---------------------------------------------------------------- lens
+def lens_ctx(r: dict, profile: dict | None, W: int, H: int) -> dict | None:
+    """Everything the lens step needs, or None when it does nothing.
+    Grids are rounded to float16 like the browser's textures."""
+    ln = r.get("lens") or {}
+    k = -float(ln.get("manual", 0)) / 100.0 * 0.15
+    mv = float(ln.get("manualVig", 0)) / 100.0
+    fr = float(ln.get("fringeR", 0)) / 100.0 * 0.003
+    fb = float(ln.get("fringeB", 0)) / 100.0 * 0.003
+    prof = profile if (ln.get("profile") and profile) else None
+    if not (k or mv or fr or fb or prof):
+        return None
+    ctx = {"k": k, "s": 1.0 / (1.0 + k) if k > 0 else 1.0, "mv": mv, "fr": fr, "fb": fb, "W": W, "H": H, "prof": None}
+    if prof:
+        ctx["prof"] = {
+            "a": prof["a"].astype(np.float16).astype(np.float32),
+            "b": prof["b"].astype(np.float16).astype(np.float32),
+            "nx": prof["nx"], "ny": prof["ny"],
+            "dist": float(ln.get("distortion", 100)) / 100.0 if prof["distortion"] else 0.0,
+            "vig": float(ln.get("vignette", 100)) / 100.0 if prof["vignetting"] else 0.0,
+            "ca": 1.0 if (ln.get("ca", True) and prof["tca"]) else 0.0,
+        }
+    return ctx
+
+
+def lens_uv(u, v, ctx):
+    """corrected uv -> per channel sample uv [(ur,vr),(ug,vg),(ub,vb)] and a
+    vignetting gain (or None).  Mirrored in the shader (lensUV)."""
+    if ctx is None:
+        return [(u, v)] * 3, None
+    W, H = ctx["W"], ctx["H"]
+    hd = 0.5 * math.hypot(W, H)
+    du, dv = (u - 0.5) * (W / hd), (v - 0.5) * (H / hd)
+    r2 = du * du + dv * dv
+    gain = None
+    if ctx["k"]:
+        f = (1.0 + ctx["k"] * r2) * ctx["s"]
+        u, v = 0.5 + (u - 0.5) * f, 0.5 + (v - 0.5) * f
+    if ctx["mv"]:
+        gain = np.exp2(ctx["mv"] * r2).astype(np.float32)
+    ur, vr, ub, vb = u, v, u, v
+    p = ctx["prof"]
+    if p:
+        gx, gy = u * p["nx"] - 0.5, v * p["ny"] - 0.5
+        a = cv2.remap(p["a"], gx, gy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        u, v = u + a[..., 0] * p["dist"], v + a[..., 1] * p["dist"]
+        ur, vr, ub, vb = u, v, u, v
+        if p["ca"]:
+            b = cv2.remap(p["b"], gx, gy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            ur, vr, ub, vb = u + b[..., 0], v + b[..., 1], u + b[..., 2], v + b[..., 3]
+        if p["vig"]:
+            g = np.power(np.maximum(a[..., 2], 1e-3), p["vig"]).astype(np.float32)
+            gain = g if gain is None else gain * g
+    if ctx["fr"]:
+        ur, vr = 0.5 + (ur - 0.5) * (1 + ctx["fr"]), 0.5 + (vr - 0.5) * (1 + ctx["fr"])
+    if ctx["fb"]:
+        ub, vb = 0.5 + (ub - 0.5) * (1 + ctx["fb"]), 0.5 + (vb - 0.5) * (1 + ctx["fb"])
+    return [(ur, vr), (u, v), (ub, vb)], gain
+
+
+def sample(img, maps, uvs, gain):
+    """Sample the photo and the blur maps at lens-corrected positions."""
+    H, W = img.shape[:2]
+    px = lambda uv: ((uv[0] * W - 0.5).astype(np.float32), (uv[1] * H - 0.5).astype(np.float32))
+    rm = lambda a, xy: cv2.remap(a, xy[0], xy[1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    g = px(uvs[1])
+    if uvs[0] is uvs[1] and uvs[2] is uvs[1]:
+        rgb = rm(img, g)
+    else:
+        rgb = np.stack([rm(np.ascontiguousarray(img[..., 0]), px(uvs[0])), rm(np.ascontiguousarray(img[..., 1]), g),
+                        rm(np.ascontiguousarray(img[..., 2]), px(uvs[2]))], axis=-1)
+    if gain is not None:
+        rgb = rgb * gain[..., None]
+    lt, lc, lb = rm(maps["t"], g), rm(maps["c"], g), rm(maps["b"], g)
+    inside = rm(np.ones((H, W), np.float32), g)
+    return rgb, lt, lc, lb, inside
 
 
 # ---------------------------------------------------------------- params
@@ -477,6 +591,7 @@ def render(
     region=None,
     spatial: bool = True,
     ref_long_edge: int | None = None,
+    lens: dict | None = None,
 ) -> np.ndarray:
     """Develop `img` (linear Rec.2020, already at the resolution to sample
     from) with `recipe`.  `scale` = output pixels per source pixel.  Returns
@@ -497,13 +612,10 @@ def render(
         pad = int(math.ceil(8 * max(1.0, r["sharpen"]["radius"]) + 12))
         reg = (max(0, reg[0] - pad), max(0, reg[1] - pad), min(ow, reg[2] + pad), min(oh, reg[3] + pad))
 
-    sx, sy, U, V = source_coords(W, H, geo, ow, oh, reg)
-    sx = sx.astype(np.float32)
-    sy = sy.astype(np.float32)
-    remap = lambda a: cv2.remap(a, sx, sy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-    rgb = remap(img)
-    lt, lc, lb = remap(maps["t"]), remap(maps["c"]), remap(maps["b"])
-    inside = remap(np.ones((H, W), np.float32))
+    cu, cv, U, V = source_uv(W, H, geo, ow, oh, reg)
+    lctx = lens_ctx(r, lens, W, H)
+    uvs, gain = lens_uv(cu, cv, lctx)
+    rgb, lt, lc, lb, inside = sample(img, maps, uvs, gain)
     oscale = scale  # output px per source px
     ref = ref_long_edge or max(W, H)
     px_full = oscale * max(W, H) / ref  # output px per *full-res* px
@@ -637,7 +749,7 @@ def render(
     return y.astype(np.float32)
 
 
-def render_parallel(img, maps, mode, recipe, scale=1.0, region=None, workers=None, ref_long_edge=None):
+def render_parallel(img, maps, mode, recipe, scale=1.0, region=None, workers=None, ref_long_edge=None, lens=None):
     """render() split into horizontal strips rendered in threads (numpy and
     OpenCV release the GIL).  Spatial ops get padding per strip, so the result
     matches a single render()."""
@@ -654,7 +766,7 @@ def render_parallel(img, maps, mode, recipe, scale=1.0, region=None, workers=Non
     bounds = [y0 + rows * i // n for i in range(n + 1)]
     jobs = [(x0, bounds[i], x1, bounds[i + 1]) for i in range(n)]
     with cf.ThreadPoolExecutor(workers) as ex:
-        parts = list(ex.map(lambda reg: render(img, maps, mode, r, scale, reg, True, ref_long_edge), jobs))
+        parts = list(ex.map(lambda reg: render(img, maps, mode, r, scale, reg, True, ref_long_edge, lens), jobs))
     return np.concatenate(parts, axis=0)
 
 
@@ -675,3 +787,79 @@ def to_tiff16(y: np.ndarray) -> bytes:
     if not ok:
         raise RuntimeError("TIFF encoding failed")
     return enc.tobytes()
+
+
+# ---------------------------------------------------------------- upright
+def upright(y: np.ndarray, mode: str = "auto") -> dict | None:
+    """Find line segments in a (sRGB, oriented, lens corrected) image and the
+    straighten/perspective values that make them vertical and horizontal.
+    mode: level (angle only), vertical (angle + vertical), auto / full (all)."""
+    g = cv2.cvtColor((np.clip(y, 0, 1) * 255).astype(np.uint8), cv2.COLOR_RGB2GRAY)
+    h1, w1 = g.shape
+    L = max(w1, h1)
+    try:
+        lsd = cv2.createLineSegmentDetector()
+        segs = lsd.detect(g)[0]
+    except Exception:
+        segs = None
+    if segs is None or len(segs) < 3:
+        return None
+    s = segs.reshape(-1, 4).astype(np.float64)
+    ln = np.hypot(s[:, 2] - s[:, 0], s[:, 3] - s[:, 1])
+    keep = ln > L * 0.04
+    s, ln = s[keep], ln[keep]
+    if len(s) < 3:
+        return None
+    order = np.argsort(-ln)[:400]
+    s, ln = s[order], ln[order]
+    # centred coordinates (half long edge = 1), like forward_matrix
+    c = lambda x, y: ((x - w1 / 2) / (L / 2), (y - h1 / 2) / (L / 2))
+    x0, y0 = c(s[:, 0], s[:, 1])
+    x1, y1 = c(s[:, 2], s[:, 3])
+    wgt = ln / ln.sum()
+
+    def cost(v, h, a):
+        v = np.asarray(v, np.float64)[..., None]
+        h = np.asarray(h, np.float64)[..., None]
+        a = np.radians(np.asarray(a, np.float64))[..., None]
+        kv, kh = v / 100 * 0.5, -h / 100 * 0.5
+        ca, sa = np.cos(a), np.sin(a)
+
+        def fwd(x, y):
+            w = 1 + kh * x + kv * y
+            xp, yp = x / w, y / w
+            return ca * xp - sa * yp, sa * xp + ca * yp
+
+        ax, ay = fwd(x0, y0)
+        bx, by = fwd(x1, y1)
+        ang = np.degrees(np.arctan2(by - ay, bx - ax)) % 180.0
+        dv = np.abs(ang - 90.0)  # from vertical
+        dh = np.minimum(ang, 180.0 - ang)  # from horizontal
+        tol = 20.0
+        if mode == "level":
+            e = np.where(dh < tol, np.minimum(dh, 8.0) ** 2, tol**2 * 0.5)
+        elif mode == "vertical":
+            e = np.where(dv < tol, np.minimum(dv, 8.0) ** 2, np.where(dh < tol, 0.3 * np.minimum(dh, 8.0) ** 2, tol**2 * 0.5))
+        else:
+            e = np.where(dv < tol, np.minimum(dv, 8.0) ** 2, np.where(dh < tol, np.minimum(dh, 8.0) ** 2, tol**2 * 0.5))
+        out = (e * wgt).sum(-1)
+        if mode == "auto":  # prefer moderate corrections
+            out = out + 0.0008 * (v[..., 0] ** 2 + h[..., 0] ** 2)
+        return out
+
+    use_v = mode in ("vertical", "auto", "full")
+    use_h = mode in ("auto", "full")
+    best = (0.0, 0.0, 0.0)
+    span = (60.0 if use_v else 0.0, 60.0 if use_h else 0.0, 10.0)
+    steps = (4.0, 4.0, 0.5)
+    for _ in range(4):
+        vs = np.arange(best[0] - span[0], best[0] + span[0] + 1e-9, steps[0]) if use_v else np.array([0.0])
+        hs = np.arange(best[1] - span[1], best[1] + span[1] + 1e-9, steps[1]) if use_h else np.array([0.0])
+        As = np.arange(best[2] - span[2], best[2] + span[2] + 1e-9, steps[2])
+        V, Hh, A = np.meshgrid(np.clip(vs, -100, 100), np.clip(hs, -100, 100), np.clip(As, -45, 45), indexing="ij")
+        cst = cost(V.ravel(), Hh.ravel(), A.ravel())
+        i = int(np.argmin(cst))
+        best = (float(V.ravel()[i]), float(Hh.ravel()[i]), float(A.ravel()[i]))
+        span = tuple(x * 0.25 for x in span)
+        steps = tuple(x * 0.25 for x in steps)
+    return {"v": round(best[0], 1), "h": round(best[1], 1), "angle": round(best[2], 2), "lines": int(len(s))}

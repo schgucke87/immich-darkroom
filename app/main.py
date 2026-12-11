@@ -26,6 +26,7 @@ from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from . import engine as E
+from . import lens as LZ
 from .auth import Auth, safe_next, slow_fail
 from .cleanup import Cleanup
 from .geotag import DawarichError, Geotagger
@@ -162,6 +163,14 @@ class Loaded:
         if self._maps is None:
             self._maps = E.blur_maps(self.img)
         return self._maps
+
+    def lens_profile(self, recipe: dict, lens_id: str | None = None) -> dict | None:
+        """lensfun correction grids for this photo, if the recipe uses them."""
+        ln = (recipe or {}).get("lens") or {}
+        if not ln.get("profile") and lens_id is None:
+            return None
+        H, W = self.img.shape[:2]
+        return LZ.profile(self.asset.get("exifInfo") or {}, W, H, lens_id or ln.get("lensId"))
 
     def proxy_payload(self, size: int = PROXY_SIZE) -> bytes:
         if size not in self._proxy:
@@ -751,7 +760,7 @@ async def tile(asset_id: str, body: dict = Body(...)):
         raise HTTPException(400, "region too large")
 
     def work():
-        y = E.render_parallel(ld.img, ld.maps, ld.mode, recipe, scale=scale, region=reg)
+        y = E.render_parallel(ld.img, ld.maps, ld.mode, recipe, scale=scale, region=reg, lens=ld.lens_profile(recipe))
         return E.to_jpeg(y, 92)
 
     async with ld.lock:
@@ -760,6 +769,57 @@ async def tile(asset_id: str, body: dict = Body(...)):
         jpg, media_type="image/jpeg",
         headers={"X-Region": json.dumps([reg[0] / ow, reg[1] / oh, reg[2] / ow, reg[3] / oh]), "Cache-Control": "no-store"},
     )
+
+
+@app.get("/api/lens/{asset_id}")
+async def lens_info(asset_id: str, w: int, h: int, lensId: str = ""):
+    """Lens profile (lensfun) for a photo: correction grids for the preview.
+    w/h: full size of the (oriented) photo, from the preview header."""
+    a = await immich.asset(asset_id)
+    exif = a.get("exifInfo") or {}
+    cam, auto = (None, None)
+    if LZ.available():
+        cam, auto = await run_in_threadpool(LZ.find, exif)
+    prof = await run_in_threadpool(LZ.profile, exif, w, h, lensId or None)
+    return {
+        "available": LZ.available(),
+        "exifLens": exif.get("lensModel"),
+        "camera": (cam.model if cam.model.lower().startswith(cam.maker.lower()) else f"{cam.maker} {cam.model}") if cam else None,
+        "autoLens": f"{auto.maker}|{auto.model}" if auto else None,
+        "profile": LZ.public(prof),
+    }
+
+
+@app.get("/api/lens-search")
+async def lens_search(q: str = ""):
+    return await run_in_threadpool(LZ.search, q)
+
+
+@app.post("/api/upright/{asset_id}")
+async def upright(asset_id: str, body: dict = Body(...)):
+    """Automatic perspective (like Lightroom's Upright): finds straight lines and
+    returns the transform that makes them vertical / horizontal."""
+    ld = await load(asset_id)
+    recipe = E.merge_recipe(body.get("recipe"), ld.mode)
+    mode = body.get("mode", "auto")
+
+    def work():
+        g = recipe["geometry"]
+        probe = E.default_recipe(ld.mode)
+        probe["lens"] = recipe["lens"]
+        probe["geometry"] = {**probe["geometry"], "rot": g["rot"], "flip": g["flip"]}
+        H, W = ld.img.shape[:2]
+        sc = min(1.0, 1200 / max(W, H))
+        small = E.resize_long(ld.img, 1200)
+        y = E.render(small, E.blur_maps(small), ld.mode, probe, spatial=False, lens=ld.lens_profile(recipe),
+                     ref_long_edge=max(W, H))
+        return E.upright(y, mode)
+
+    async with ld.lock:
+        res = await run_in_threadpool(work)
+    if res is None:
+        raise HTTPException(422, "Keine geraden Linien gefunden")
+    return res
 
 
 @app.put("/api/draft/{asset_id}")
@@ -1021,7 +1081,7 @@ async def _export(asset_id: str, body: dict, cache: bool = True, draft: dict | N
     uid = uuid.uuid4().hex
 
     def work():
-        y = E.render_parallel(ld.img, ld.maps, ld.mode, recipe, scale=1.0)
+        y = E.render_parallel(ld.img, ld.maps, ld.mode, recipe, scale=1.0, lens=ld.lens_profile(recipe))
         h, w = y.shape[:2]
         if fmt == "tiff":
             out, ext, mime = E.to_tiff16(y), "tif", "image/tiff"

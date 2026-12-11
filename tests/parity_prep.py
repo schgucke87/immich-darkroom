@@ -2,7 +2,7 @@
 import json, sys, struct, math, pathlib
 import numpy as np, cv2
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
-from app import engine as E
+from app import engine as E, lens as LZ
 
 src, outdir = sys.argv[1], pathlib.Path(sys.argv[2])
 outdir.mkdir(parents=True, exist_ok=True)
@@ -42,8 +42,18 @@ r['vignette'] = {'amount': -40, 'midpoint': 40, 'feather': 60}
 r['grain'] = {'amount': 30, 'size': 40}
 r['geometry'] = {'rot': 1, 'flip': True, 'angle': 4.5, 'crop': [0.1, 0.05, 0.75, 0.85]}
 recipes.append(r)
-(outdir / 'recipes.json').write_text(json.dumps({'mode': dec.mode, 'recipes': recipes}))
+# transform + lens (profile + manual)
+prof = LZ.profile({'make': 'Canon', 'model': 'Canon EOS 5D Mark II', 'lensModel': 'EF24-105mm f/4L IS USM', 'focalLength': 24, 'fNumber': 4}, w, h)
+r = E.default_recipe(dec.mode)
+r['geometry']['persp'] = {'v': 35, 'h': -20, 'aspect': 10, 'scale': 92, 'x': 3, 'y': -2}
+r['geometry']['angle'] = -3
+r['lens'].update(profile=True, distortion=80, vignette=100, ca=True, manual=25, manualVig=-20, fringeR=30, fringeB=-20)
+recipes.append(r)
+r = E.default_recipe(dec.mode)
+r['lens'].update(profile=False, manual=-40, manualVig=40)
+recipes.append(r)
+(outdir / 'recipes.json').write_text(json.dumps({'mode': dec.mode, 'recipes': recipes, 'lens': LZ.public(prof)}))
 for i, rr in enumerate(recipes):
-    y = E.render(p16, maps, dec.mode, rr, spatial=False)
+    y = E.render(p16, maps, dec.mode, rr, spatial=False, lens=prof)
     np.save(outdir / f'expected{i}.npy', y)
     print('expected', i, y.shape)

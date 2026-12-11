@@ -22,9 +22,9 @@ import { mergeRecipe } from '/static/js/recipe.js';
 window.run = async () => {
   const buf = await (await fetch('/data/proxy.bin')).arrayBuffer();
   const px = parseProxy(buf);
-  const { mode, recipes } = await (await fetch('/data/recipes.json')).json();
+  const { mode, recipes, lens } = await (await fetch('/data/recipes.json')).json();
   const cv = document.getElementById('c');
-  const R = new Renderer(cv); R.setProxy(px);
+  const R = new Renderer(cv); R.setProxy(px); R.setLens(lens);
   const out = [];
   for (const rr of recipes) {
     const r = mergeRecipe(rr, mode);

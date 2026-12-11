@@ -451,3 +451,14 @@ body.mobile .rating button { font-size: 15px; padding: 2px 2px; }
 .tools > button, .tool-btn { white-space: nowrap; }
 .file-name { max-width: 16vw; }
 @media (max-width: 1250px) { body:not(.mobile) .file-name { display: none; } }
+
+/* ---- lens / transform */
+.check-row { display: flex; align-items: center; gap: 8px; padding: 4px 0; cursor: pointer; font-size: 13px; }
+.check-row input { margin: 0; accent-color: var(--accent); }
+#lens-info { line-height: 1.45; }
+#lens-info b { color: var(--text); font-weight: 600; }
+.lens-pick input[type=search] { width: 100%; margin: 8px 0; }
+.pick-list { max-height: 50vh; overflow: auto; }
+.pick-list li { cursor: pointer; }
+.btnrow.wrap { flex-wrap: wrap; }
+#lens-info a, .hint a { color: var(--accent2); }

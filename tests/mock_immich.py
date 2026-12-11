@@ -15,7 +15,9 @@ LOG = []
 
 def now(): return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
-CAMS = {"jpg": {"make": "Google", "model": "Pixel 10 Pro"}, "cr2": {"make": "Canon", "model": "EOS 5D"}, "nef": {"make": "Nikon", "model": "Z 6"}}
+CAMS = {"jpg": {"make": "Google", "model": "Pixel 10 Pro"},
+        "cr2": {"make": "Canon", "model": "EOS 5D", "lensModel": "EF24-105mm f/4L IS USM", "focalLength": 24, "fNumber": 4},
+        "nef": {"make": "Nikon", "model": "Z 6", "lensModel": "NIKKOR Z 24-70mm f/4 S", "focalLength": 35, "fNumber": 5.6}}
 
 def add_asset(name, data, created="2023-05-01T10:00:00.000Z", fav=False):
     aid = str(uuid.uuid4())

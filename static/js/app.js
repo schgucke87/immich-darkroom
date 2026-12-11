@@ -1,5 +1,6 @@
 import { Renderer, parseProxy } from './shader.js';
 import { initTools } from './tools.js';
+import { outToSrc, srcToOut, geoMatrix, applyH } from './geo.js';
 import {
   defaultRecipe, mergeRecipe, clone, curveLut, wbMult, wbFromNeutral, isDefaultCurve,
   HSL_NAMES, HSL_COLORS,
@@ -630,6 +631,7 @@ const SYNC_GROUPS = [
   ['grading', 'Color Grading', ['grading']],
   ['detail', 'Details (Schärfen, Rauschreduzierung)', ['sharpen', 'nr']],
   ['effects', 'Effekte (Vignette, Körnung)', ['vignette', 'grain']],
+  ['lens', 'Objektivkorrekturen', ['lens']],
 ];
 async function sourceRecipe(id) {
   let info = await api(`/api/asset/${id}`);
@@ -787,6 +789,7 @@ async function openAsset(id) {
     const px = parseProxy(buf);
     S.px = px; S.mode = px.mode;
     R.setProxy(px);
+    R.setLens(null); S.lens = null;
     let recipe = null, note = '';
     const vs = info.versions || [];
     const wanted = vs.find((v) => v.editId === S.pendingVersion);
@@ -808,6 +811,7 @@ async function openAsset(id) {
     updateSaveInfo();
     renderLocation();
     renderAlbums();
+    loadLens();
     stageMsg(null);
     layout(); draw();
     endPeek();
@@ -911,17 +915,6 @@ function stageMsg(html) {
 // ====================================================================== develop: geometry helpers
 function orientedDims(geo, w, h) { return geo.rot % 2 ? [h, w] : [w, h]; }
 /** output-normalised -> source-normalised uv (mirror of engine.source_coords) */
-function outToSrc([U, V], geo, w, h) {
-  const [w1, h1] = orientedDims(geo, w, h);
-  const [cx, cy, cw, ch] = geo.crop;
-  const px = (cx + cw * U) * w1, py = (cy + ch * V) * h1;
-  const a = (geo.angle * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
-  const dx = px - w1 / 2, dy = py - h1 / 2;
-  let u = (c * dx + s * dy + w1 / 2) / w1, v = (-s * dx + c * dy + h1 / 2) / h1;
-  for (let i = 0; i < geo.rot % 4; i++) [u, v] = [v, 1 - u];
-  if (geo.flip) u = 1 - u;
-  return [u, v];
-}
 function displayGeo() {
   const g = S.recipe.geometry;
   return S.tool === 'crop' ? { ...g, crop: [0, 0, 1, 1] } : g;
@@ -1324,12 +1317,13 @@ $('#btn-fit').addEventListener('click', () => setZoom('fit'));
 $('#btn-100').addEventListener('click', () => setZoom(1 / (window.devicePixelRatio || 1)));
 
 // ====================================================================== recipe changes / history
-function onChange() { draw(); updateAutoButtons(); }
+function onChange() { angleWatcher(); draw(); updateAutoButtons(); }
+const GEO_LABELS = new Set(['Winkel', 'Vertikal', 'Horizontal', 'Drehen', 'Seitenverhältnis', 'Skalieren', 'X-Versatz', 'Y-Versatz', 'Upright']);
 function rememberCrop() {
   if (S.recipe) { angleWatcher.baseCrop = S.recipe.geometry.crop.slice(); angleWatcher.baseFor = S.id; }
 }
 function commit(label) {
-  if (label !== 'Winkel') rememberCrop();
+  if (!GEO_LABELS.has(label)) rememberCrop();
   pushHistory(label);
   saveDraftSoon();
 }
@@ -1521,6 +1515,93 @@ function resetGroup(paths, label) {
   }, '↺');
 }
 
+/** checkbox bound to a recipe path */
+function check(path, label, after) {
+  const box = h('input', { type: 'checkbox' });
+  const row = h('label', { class: 'check-row' }, box, h('span', {}, label));
+  const ctl = { path, refresh: () => { if (S.recipe) box.checked = !!getPath(S.recipe, path); } };
+  box.addEventListener('change', () => {
+    setPath(S.recipe, path, box.checked);
+    onChange(); commit(`${label}: ${box.checked ? 'an' : 'aus'}`);
+    after?.();
+  });
+  controls.push(ctl);
+  controlsByPath[path] = ctl;
+  return row;
+}
+
+// ---------------------------------------------------------------- lens profile (lensfun, from the server)
+async function loadLens() {
+  const id = S.id, px = S.px;
+  if (!id || !px) return;
+  const lensId = S.recipe.lens.lensId || '';
+  const key = `${id}:${lensId}`;
+  if (S.lensKey === key && S.lens) { renderLensInfo(); return; }
+  try {
+    const res = await api(`/api/lens/${id}?${new URLSearchParams({ w: px.fullW || px.w, h: px.fullH || px.h, lensId })}`);
+    if (S.id !== id) return;
+    S.lens = res; S.lensKey = key;
+    R.setLens(res.profile);
+    renderLensInfo();
+    draw();
+  } catch (e) { S.lens = { error: e.message }; renderLensInfo(); }
+}
+function renderLensInfo() {
+  const el = $('#lens-info');
+  if (!el) return;
+  el.innerHTML = '';
+  const L = S.lens;
+  if (!L) { el.textContent = 'Objektivdaten werden geladen…'; return; }
+  if (L.error || L.available === false) { el.textContent = L.error || 'Die Objektivdatenbank (lensfun) ist auf dem Server nicht verfügbar.'; return; }
+  const p = L.profile;
+  const pick = h('a', { href: '#' }, p ? 'anderes Objektiv…' : 'Objektiv wählen…');
+  pick.addEventListener('click', (e) => { e.preventDefault(); lensPicker(); });
+  if (p) {
+    const what = [p.distortion && 'Verzeichnung', p.tca && 'Farbsäume', p.vignetting && 'Vignettierung'].filter(Boolean).join(', ');
+    el.append(h('div', {}, h('b', {}, p.lens), S.recipe.lens.lensId ? ' (gewählt)' : ' (erkannt)'), h('div', {}, `${Math.round(p.focal)} mm · f/${p.aperture} · Profil für ${what}`), pick);
+  } else {
+    el.append(h('div', {}, L.exifLens ? `Kein Profil für „${L.exifLens}“ gefunden.` : 'Kein Objektiv in den Aufnahmedaten.'), pick);
+  }
+}
+function lensPicker() {
+  const input = h('input', { type: 'search', placeholder: 'Objektiv suchen, z. B. „24-105 f/4“' });
+  const list = h('ul', { class: 'list pick-list' });
+  const run = debounce(async () => {
+    const res = await api(`/api/lens-search?q=${encodeURIComponent(input.value)}`).catch(() => []);
+    list.innerHTML = '';
+    for (const l of res) {
+      const li = h('li', {}, l.name);
+      li.addEventListener('click', () => {
+        modal(null);
+        S.recipe.lens.lensId = l.id; S.recipe.lens.profile = true;
+        refreshControls(); commit('Objektiv gewählt'); loadLens();
+      });
+      list.append(li);
+    }
+    if (!res.length && input.value.trim().length >= 2) list.append(h('li', { class: 'muted' }, 'Nichts gefunden'));
+  }, 250);
+  input.addEventListener('input', run);
+  const auto = h('button', { class: 'small', onclick: () => { modal(null); S.recipe.lens.lensId = null; refreshControls(); commit('Objektiv: automatisch'); loadLens(); } }, 'Automatisch erkennen');
+  modal([h('div', { class: 'lens-pick' }, h('h3', {}, 'Objektivprofil wählen'), input, list,
+    h('div', { class: 'btnrow' }, auto, h('span', { style: 'flex:1' }), h('button', { onclick: () => modal(null) }, 'Abbrechen')))]);
+  setTimeout(() => input.focus(), 50);
+}
+async function runUpright(mode) {
+  if (!S.id) return;
+  const names = { auto: 'Auto', level: 'Ebene', vertical: 'Vertikal', full: 'Voll' };
+  toast('Linien werden gesucht…', { ms: 1500 });
+  try {
+    const res = await api(`/api/upright/${S.id}`, { method: 'POST', json: { recipe: S.recipe, mode } });
+    const g = S.recipe.geometry;
+    g.persp = { ...g.persp, v: res.v, h: res.h };
+    g.angle = res.angle;
+    g.constrain = true;
+    angleWatcher.last = null;
+    refreshControls(); onChange(); commit('Upright');
+    toast(`Upright „${names[mode]}“: ${res.lines} Linien ausgewertet`, { ms: 2000 });
+  } catch (e) { toast('Upright: ' + e.message, { error: true }); }
+}
+
 function buildPanels() {
   // ------------------------------------------------ basic
   const wbRow = h('div', { class: 'sub', 'data-m': 'color' }, 'Weißabgleich', h('span', { class: 'row gap' },
@@ -1608,6 +1689,36 @@ function buildPanels() {
     slider('grain.amount', 'Stärke', 0, 100, 1, { signed: false }),
     slider('grain.size', 'Größe', 0, 100, 1, { signed: false }),
   ], resetGroup(['vignette', 'grain'], 'Effekte zurückgesetzt')), 'effects'));
+
+  // ------------------------------------------------ lens corrections
+  panelsEl.append(M(panel('lens', 'Objektivkorrekturen', [
+    check('lens.profile', 'Profilkorrektur aktivieren', () => loadLens()),
+    h('div', { id: 'lens-info', class: 'hint' }),
+    slider('lens.distortion', 'Verzeichnung', 0, 200, 1, { signed: false }),
+    slider('lens.vignette', 'Vignettierung', 0, 200, 1, { signed: false }),
+    check('lens.ca', 'Chromatische Aberration entfernen'),
+    h('div', { class: 'sub' }, 'Manuell'),
+    slider('lens.manual', 'Verzeichnung', -100, 100),
+    slider('lens.manualVig', 'Vignettierung', -100, 100),
+    slider('lens.fringeR', 'Rot/Cyan-Saum', -100, 100),
+    slider('lens.fringeB', 'Blau/Gelb-Saum', -100, 100),
+  ], resetGroup(['lens'], 'Objektivkorrektur zurückgesetzt')), 'optics'));
+
+  // ------------------------------------------------ transform (perspective)
+  const up = (mode, label) => h('button', { class: 'small', title: label, onclick: () => runUpright(mode) }, label);
+  panelsEl.append(M(panel('transform', 'Transformieren', [
+    h('div', { class: 'btnrow wrap' }, up('auto', 'Auto'), up('level', 'Ebene'), up('vertical', 'Vertikal'), up('full', 'Voll'),
+      h('button', { class: 'small', title: 'Transformation zurücksetzen', onclick: () => resetGroupNow(['geometry.persp'], 'Transformieren zurückgesetzt') }, 'Aus')),
+    slider('geometry.persp.v', 'Vertikal', -100, 100),
+    slider('geometry.persp.h', 'Horizontal', -100, 100),
+    slider('geometry.angle', 'Drehen', -45, 45, 0.1),
+    slider('geometry.persp.aspect', 'Seitenverhältnis', -100, 100),
+    slider('geometry.persp.scale', 'Skalieren', 50, 150, 1, { signed: false }),
+    slider('geometry.persp.x', 'X-Versatz', -100, 100, 0.1),
+    slider('geometry.persp.y', 'Y-Versatz', -100, 100, 0.1),
+    check('geometry.constrain', 'Zuschnitt beschränken', () => { angleWatcher.last = null; angleWatcher(); }),
+    h('div', { class: 'hint' }, '„Auto“ sucht gerade Linien (Gebäude, Horizont) und richtet sie aus.'),
+  ], resetGroup(['geometry.persp'], 'Transformieren zurückgesetzt')), 'optics'));
 
   // ------------------------------------------------ crop
   const aspectSel = h('select', { id: 'aspect' },
@@ -1916,13 +2027,13 @@ function cancelCrop() {
 function geoDims() { return orientedDims(S.recipe.geometry, S.px.w, S.px.h); }
 function cropValid(crop, angle) {
   const [w1, h1] = geoDims();
-  const a = (angle * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
+  const M = geoMatrix({ ...S.recipe.geometry, angle }, w1, h1);
   const [x, y, w, hh] = crop;
   if (w <= 0 || hh <= 0 || x < -1e-6 || y < -1e-6 || x + w > 1 + 1e-6 || y + hh > 1 + 1e-6) return false;
-  for (const [px, py] of [[x, y], [x + w, y], [x, y + hh], [x + w, y + hh]]) {
-    const dx = px * w1 - w1 / 2, dy = py * h1 - h1 / 2;
-    const qx = c * dx + s * dy + w1 / 2, qy = -s * dx + c * dy + h1 / 2;
-    if (qx < -0.01 || qy < -0.01 || qx > w1 + 0.01 || qy > h1 + 0.01) return false;
+  const pts = [[x, y], [x + w, y], [x, y + hh], [x + w, y + hh], [x + w / 2, y], [x + w / 2, y + hh], [x, y + hh / 2], [x + w, y + hh / 2]];
+  for (const [px, py] of pts) {
+    const [qx, qy] = applyH(M, px * w1, py * h1);
+    if (!(qx >= -0.01 && qy >= -0.01 && qx <= w1 + 0.01 && qy <= h1 + 0.01)) return false;
   }
   return true;
 }
@@ -1997,11 +2108,13 @@ function flipH() {
 
 // angle slider: keep crop inside (hook into the generic slider)
 const angleWatcher = () => {
-  if (!S.recipe) return;
+  if (!S.recipe || !S.px) return;
   const g = S.recipe.geometry;
-  const key = `${g.angle}`;
+  const key = `${S.id}:${g.angle}:${JSON.stringify(g.persp)}:${g.constrain}:${g.rot}`;
   if (angleWatcher.last === key) return;
-  angleWatcher.last = key;
+  const perspChanged = angleWatcher.lastPersp !== undefined && angleWatcher.lastPersp !== JSON.stringify(g.persp);
+  angleWatcher.last = key; angleWatcher.lastPersp = JSON.stringify(g.persp);
+  if (perspChanged && !g.constrain) return; // Transform only crops when "Zuschnitt beschränken" is on
   if (!cropValid(g.crop, g.angle)) {
     const base = angleWatcher.baseCrop && angleWatcher.baseFor === S.id ? angleWatcher.baseCrop : g.crop;
     g.crop = fitCrop(base.slice(), g.angle);

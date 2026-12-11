@@ -1,6 +1,7 @@
 // WebGL2 live preview renderer.  The maths mirrors app/engine.py render()
 // (minus sharpening / noise reduction, which only the server does).
 import { curveLut, wbMult, toneParams, gradingUniforms, HSL_CENTERS } from './recipe.js';
+import { geoMatrix, lensManualK, lensManualScale } from './geo.js';
 
 const VS = `#version 300 es
 in vec2 aPos;
@@ -11,15 +12,20 @@ precision highp float;
 precision highp int;
 precision highp sampler2D;
 
-uniform sampler2D uSrc, uLt, uLc, uLb, uLut;
+uniform sampler2D uSrc, uLt, uLc, uLb, uLut, uLensA, uLensB;
 uniform vec2 uCanvas;
 uniform vec4 uView;      // visible part of the output, normalised x0,y0,x1,y1
 uniform vec4 uCrop;      // x,y,w,h in oriented-image normalised coords
 uniform vec2 uW1H1;      // oriented image size (px)
 uniform int uRot;
 uniform bool uFlip;
-uniform float uAngle;
+uniform mat3 uGeoM;      // straighten + transform: output px -> image px (oriented)
 uniform vec3 uBg;
+// lens: profile grids + manual corrections (see engine.lens_uv)
+uniform bool uLensOn;
+uniform vec3 uLensAmt;   // distortion, vignetting, chromatic aberration
+uniform float uLensK, uLensS, uLensMV, uFr, uFb;
+uniform vec2 uHD;        // (W, H) / half diagonal
 
 uniform int uMode;       // 0 raw, 1 display
 uniform vec3 uWB;
@@ -131,22 +137,43 @@ float grainNoise(vec2 uv){
   return (n00*(1.0-fx) + n10*fx)*(1.0-fy) + (n01*(1.0-fx) + n11*fx)*fy;
 }
 
+void lensUV(vec2 uv, out vec2 ur, out vec2 ug, out vec2 ub, out float gain){
+  vec2 d = (uv - 0.5) * uHD;
+  float r2 = dot(d, d);
+  gain = 1.0;
+  if (uLensK != 0.0) uv = 0.5 + (uv - 0.5) * ((1.0 + uLensK*r2) * uLensS);
+  if (uLensMV != 0.0) gain = exp2(uLensMV * r2);
+  ur = uv; ub = uv;
+  if (uLensOn) {
+    vec4 a = texture(uLensA, uv);
+    vec4 b = texture(uLensB, uv);
+    uv += a.xy * uLensAmt.x;
+    ur = uv; ub = uv;
+    if (uLensAmt.z > 0.0) { ur = uv + b.xy; ub = uv + b.zw; }
+    if (uLensAmt.y > 0.0) gain *= pow(max(a.z, 1e-3), uLensAmt.y);
+  }
+  if (uFr != 0.0) ur = 0.5 + (ur - 0.5) * (1.0 + uFr);
+  if (uFb != 0.0) ub = 0.5 + (ub - 0.5) * (1.0 + uFb);
+  ug = uv;
+}
+
 void main(){
   vec2 f = gl_FragCoord.xy / uCanvas;
   vec2 uvo = vec2(mix(uView.x, uView.z, f.x), mix(uView.y, uView.w, 1.0 - f.y));
 
   // ---- geometry: output -> source
   vec2 p = (uCrop.xy + uCrop.zw * uvo) * uW1H1;
-  float ca = cos(uAngle), sa = sin(uAngle);
-  vec2 d = p - uW1H1*0.5;
-  vec2 q = vec2(ca*d.x + sa*d.y, -sa*d.x + ca*d.y) + uW1H1*0.5;
-  vec2 uv = q / uW1H1;
+  vec3 q3 = uGeoM * vec3(p, 1.0);
+  vec2 uv = q3.xy / q3.z / uW1H1;
   for (int i = 0; i < 3; i++) { if (i < uRot) uv = vec2(uv.y, 1.0 - uv.x); }
   if (uFlip) uv.x = 1.0 - uv.x;
-  if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) { outColor = vec4(uBg, 1.0); return; }
+  // uv: source position before lens correction
 
-  vec3 rgb = texture(uSrc, uv).rgb;
-  float lt = texture(uLt, uv).r, lc = texture(uLc, uv).r, lb = texture(uLb, uv).r;
+  vec2 ur, ug, ub; float vg;
+  lensUV(uv, ur, ug, ub, vg);
+  if (ug.x < 0.0 || ug.y < 0.0 || ug.x > 1.0 || ug.y > 1.0) { outColor = vec4(uBg, 1.0); return; }
+  vec3 rgb = vec3(texture(uSrc, ur).r, texture(uSrc, ug).g, texture(uSrc, ub).b) * vg;
+  float lt = texture(uLt, ug).r, lc = texture(uLc, ug).r, lb = texture(uLb, ug).r;
 
   // ---- white balance, exposure
   rgb = rgb * uWB * exp2(uEV);
@@ -297,6 +324,22 @@ export class Renderer {
     }
     this.tex = {};
     this.lutKey = '';
+    this.lens = null;
+    this.setLens(null);
+  }
+
+  /** lens profile from /api/lens (grids), or null */
+  setLens(prof) {
+    const gl = this.gl;
+    this.lens = prof;
+    const one = new Float32Array([0, 0, 1, 0]);
+    if (!prof) {
+      this._tex('lensA', 5, gl.RGBA16F, gl.RGBA, gl.FLOAT, 1, 1, one, gl.LINEAR);
+      this._tex('lensB', 6, gl.RGBA16F, gl.RGBA, gl.FLOAT, 1, 1, new Float32Array(4), gl.LINEAR);
+      return;
+    }
+    this._tex('lensA', 5, gl.RGBA16F, gl.RGBA, gl.FLOAT, prof.nx, prof.ny, new Float32Array(prof.a), gl.LINEAR);
+    this._tex('lensB', 6, gl.RGBA16F, gl.RGBA, gl.FLOAT, prof.nx, prof.ny, new Float32Array(prof.b), gl.LINEAR);
   }
 
   _tex(name, unit, ifmt, fmt, type, w, h, data, filter) {
@@ -358,8 +401,8 @@ export class Renderer {
     gl.useProgram(this.prog);
     gl.bindVertexArray(this.vao);
     this._setLut(recipe.curve);
-    const names = ['src', 't', 'c', 'b', 'lut'];
-    const unames = ['uSrc', 'uLt', 'uLc', 'uLb', 'uLut'];
+    const names = ['src', 't', 'c', 'b', 'lut', 'lensA', 'lensB'];
+    const unames = ['uSrc', 'uLt', 'uLc', 'uLb', 'uLut', 'uLensA', 'uLensB'];
     names.forEach((n, i) => {
       gl.activeTexture(gl.TEXTURE0 + i);
       gl.bindTexture(gl.TEXTURE_2D, this.tex[n]);
@@ -374,7 +417,21 @@ export class Renderer {
     gl.uniform2f(U.uW1H1, w1, h1);
     gl.uniform1i(U.uRot, geo.rot % 4);
     gl.uniform1i(U.uFlip, geo.flip ? 1 : 0);
-    gl.uniform1f(U.uAngle, (geo.angle * Math.PI) / 180);
+    const M = geoMatrix(geo, w1, h1);
+    gl.uniformMatrix3fv(U.uGeoM, false, [M[0], M[3], M[6], M[1], M[4], M[7], M[2], M[5], M[8]]);
+    const ln = r.lens || {};
+    const prof = ln.profile && this.lens ? this.lens : null;
+    const k = lensManualK(ln.manual || 0);
+    gl.uniform1i(U.uLensOn, prof ? 1 : 0);
+    gl.uniform3f(U.uLensAmt, prof && prof.distortion ? (ln.distortion ?? 100) / 100 : 0,
+      prof && prof.vignetting ? (ln.vignette ?? 100) / 100 : 0, prof && prof.tca && ln.ca !== false ? 1 : 0);
+    gl.uniform1f(U.uLensK, k);
+    gl.uniform1f(U.uLensS, lensManualScale(k));
+    gl.uniform1f(U.uLensMV, (ln.manualVig || 0) / 100);
+    gl.uniform1f(U.uFr, ((ln.fringeR || 0) / 100) * 0.003);
+    gl.uniform1f(U.uFb, ((ln.fringeB || 0) / 100) * 0.003);
+    const hd = 0.5 * Math.hypot(px.w, px.h);
+    gl.uniform2f(U.uHD, px.w / hd, px.h / hd);
     gl.uniform3fv(U.uBg, opts.bg || [0, 0, 0]);
 
     gl.uniform1i(U.uMode, mode === 'raw' ? 0 : 1);

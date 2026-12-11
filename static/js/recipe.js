@@ -28,7 +28,10 @@ export function defaultRecipe(mode = 'raw') {
     nr: { luma: 0, color: raw ? 25 : 0 },
     vignette: { amount: 0, midpoint: 50, feather: 50 },
     grain: { amount: 0, size: 25 },
-    geometry: { rot: 0, flip: false, angle: 0, crop: [0, 0, 1, 1] },
+    geometry: { rot: 0, flip: false, angle: 0, crop: [0, 0, 1, 1], persp: { v: 0, h: 0, aspect: 0, scale: 100, x: 0, y: 0 } },
+    lens: { profile: false, lensId: null, distortion: 100, vignette: 100, ca: true, manual: 0, manualVig: 0, fringeR: 0, fringeB: 0 },
+    masks: [],
+    spots: [],
   };
 }
 
