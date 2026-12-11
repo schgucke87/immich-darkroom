@@ -30,8 +30,9 @@ async def auth(request: Request, call_next):
     LOG.append(f"{request.method} {request.url.path}")
     return await call_next(request)
 
-def dto(a):
-    st = STACKS.get(a["stackId"]) if a["stackId"] else None
+def dto(a, with_stack=True):
+    # like Immich: search results carry no stack information
+    st = STACKS.get(a["stackId"]) if a["stackId"] and with_stack else None
     return {k: v for k, v in a.items() if k not in ("data", "albums", "stackId")} | {
         "originalMimeType": "image/jpeg", "width": 100, "height": 100, "ownerId": "u1", "thumbhash": None,
         "stack": {"id": st["id"], "primaryAssetId": st["primaryAssetId"], "assetCount": len(st["assets"])} if st else None}
@@ -65,7 +66,7 @@ async def search(req: Request):
     items.sort(key=lambda a: a["fileCreatedAt"], reverse=True)
     page, size = b.get("page", 1), b.get("size", 100)
     chunk = items[(page - 1) * size: page * size]
-    return {"albums": {"items": [], "count": 0, "total": 0, "facets": []}, "assets": {"items": [dto(a) for a in chunk], "count": len(chunk), "total": len(items), "facets": [], "nextPage": str(page + 1) if page * size < len(items) else None, "nextCursor": None}}
+    return {"albums": {"items": [], "count": 0, "total": 0, "facets": []}, "assets": {"items": [dto(a, with_stack=False) for a in chunk], "count": len(chunk), "total": len(items), "facets": [], "nextPage": str(page + 1) if page * size < len(items) else None, "nextCursor": None}}
 
 @app.get("/api/albums")
 def albums(assetId: str | None = None):
@@ -133,6 +134,15 @@ async def stack(req: Request):
         if st["id"] != sid: st["assets"] = [x for x in st["assets"] if x not in ids]
     for i in ids: get(i)["stackId"] = sid
     return JSONResponse({"id": sid, "primaryAssetId": ids[0], "assets": [dto(get(i)) for i in ids]}, status_code=201)
+
+@app.get("/api/stacks")
+def list_stacks():
+    return [{"id": st["id"], "primaryAssetId": st["primaryAssetId"], "assets": [dto(get(i)) for i in st["assets"]]} for st in STACKS.values()]
+
+@app.delete("/api/stacks/{sid}")
+def delete_stack(sid: str):
+    for i in STACKS.pop(sid)["assets"]: get(i)["stackId"] = None
+    return Response(status_code=204)
 
 @app.get("/api/stacks/{sid}")
 def get_stack(sid: str):

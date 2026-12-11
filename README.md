@@ -46,6 +46,14 @@ jede behält ihre eigenen Regler. „Neue Version vom Original“ beginnt bei de
 Version geöffnet. Wird eine Version in Immich gelöscht, verschwindet sie auch aus der Liste.
 Alle Versionen liegen zusammen mit dem Original in einem Stapel; die zuletzt gespeicherte oben.
 
+**Nicht stapeln:** Beim Speichern kannst du statt „Mit dem Original stapeln“ auch „Als
+eigenständiges Foto“ wählen – auch beim ersten Speichern. Die Bearbeitung erscheint dann in Immich
+als zweites Foto neben dem Original; die Regler bleiben trotzdem in Darkroom abrufbar.
+
+**Bibliothek:** Wie in der Immich-Zeitleiste zeigt Darkroom von einem Stapel nur das oberste Foto
+(mit Anzahl ▤). Die Immich-Suche liefert keine Stapel-Infos, deshalb liest Darkroom die Stapel
+einmal pro Minute über `GET /stacks` (Berechtigung `stack.read`).
+
 ## Aufräumen: Originale löschen, Bearbeitung behalten
 
 Unter **Aufräumen → Originale mit Bearbeitung** listet Darkroom alle Originale, zu denen eine mit

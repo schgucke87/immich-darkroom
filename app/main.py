@@ -275,6 +275,31 @@ async def status():
         return {"ok": False, "error": str(e), "auth": auth.enabled}
 
 
+# Immich's search does not report stacks, so the library would show every
+# stack member. One GET /stacks gives all of them; cached briefly.
+_stacks_cache: dict = {"t": 0.0, "map": {}}
+
+
+async def stack_map(force: bool = False) -> dict[str, tuple[str, int]]:
+    """asset id -> (primary asset id, number of assets) for every stacked asset."""
+    if force or time.time() - _stacks_cache["t"] > 60:
+        m: dict[str, tuple[str, int]] = {}
+        try:
+            for st in await immich.stacks():
+                ids = [x["id"] for x in st.get("assets", []) if not x.get("isTrashed")]
+                for i in ids:
+                    m[i] = (st["primaryAssetId"], len(ids))
+        except ImmichError as e:
+            log.warning("could not read stacks: %s", e)
+            return _stacks_cache["map"]
+        _stacks_cache.update(t=time.time(), map=m)
+    return _stacks_cache["map"]
+
+
+def _stacks_changed():
+    _stacks_cache["t"] = 0.0
+
+
 def _slim(a: dict) -> dict:
     return {
         "id": a["id"],
@@ -311,7 +336,17 @@ async def search(body: dict = Body(...)):
     else:
         res = await immich.search_metadata({**base, "order": "desc"})
     assets = res["assets"]
-    return {"items": [_slim(a) for a in assets["items"]], "nextPage": assets.get("nextPage")}
+    smap = await stack_map(force=page == 1)
+    items = []
+    for a in assets["items"]:
+        primary, count = smap.get(a["id"], (None, 0))
+        if primary and primary != a["id"]:
+            continue  # shown as part of its stack (like the Immich timeline)
+        it = _slim(a)
+        if primary:
+            it["stack"] = count
+        items.append(it)
+    return {"items": items, "nextPage": assets.get("nextPage")}
 
 
 @app.get("/api/albums")
@@ -496,6 +531,7 @@ async def export(asset_id: str, body: dict = Body(...)):
     recipe = E.merge_recipe(body.get("recipe"), ld.mode)
     fmt = body.get("format", "jpeg")
     quality = int(body.get("quality", 95))
+    stack_it = bool(body.get("stack", True))
     t0 = time.time()
 
     # unique per export: Immich de-duplicates by checksum, and an identical
@@ -556,22 +592,36 @@ async def export(asset_id: str, body: dict = Body(...)):
     if a.get("exifInfo", {}).get("description"):
         await step("description", immich.update_asset(new_id, {"description": a["exifInfo"]["description"]}))
 
-    # stack: newest edit on top, original, other versions (and former stack mates) below
+    # stack: newest stacked version on top, original, other stacked versions and
+    # former stack mates below. Versions saved "unstacked" stay separate photos.
     prev_edit = old["editId"] if old and old["editId"] != new_id else None
-    ids = [new_id, asset_id] + [v["editId"] for v in versions if v["editId"] not in (new_id, prev_edit)]
+    others = [v for v in versions if v["editId"] not in (new_id, prev_edit)]
+    stacked = sorted((v for v in others if v.get("stacked", True)), key=lambda v: v.get("savedAt") or "", reverse=True)
+    loose = {v["editId"] for v in others if not v.get("stacked", True)}
     fresh = await step("asset read", immich.asset(asset_id))  # cached copy may predate earlier saves
     stack = (fresh or a).get("stack")
+    mates, primary = [], None
     if stack and stack.get("id"):
+        primary = stack.get("primaryAssetId")
         st = await step("stack read", immich.stack(stack["id"]))
         if st:
-            for m in st.get("assets", []):
-                if m["id"] not in ids and m["id"] != prev_edit:
-                    ids.append(m["id"])
-    await step("stack", immich.create_stack(ids))
+            primary = st.get("primaryAssetId", primary)
+            known = {asset_id, new_id, prev_edit, *loose, *(v["editId"] for v in stacked)}
+            mates = [m["id"] for m in st.get("assets", []) if m["id"] not in known and not m.get("isTrashed")]
+    rest = [v["editId"] for v in stacked] + mates
+    if stack_it:
+        await step("stack", immich.create_stack([new_id, asset_id] + rest))
+    elif prev_edit and stack and primary == prev_edit:
+        # the replaced version was on top of the stack: rebuild it without it
+        if rest:
+            await step("stack", immich.create_stack([rest[0], asset_id] + rest[1:]))
+        else:
+            await step("unstack", immich.delete_stack(stack["id"]))
+    _stacks_changed()
     if prev_edit:
         await step("trash previous edit", immich.trash([prev_edit]))
 
-    entry = {"editId": new_id, "n": n, "savedAt": now, "recipe": recipe}
+    entry = {"editId": new_id, "n": n, "savedAt": now, "recipe": recipe, "stacked": stack_it}
     versions = [v for v in versions if v["editId"] not in (new_id, prev_edit)]
     versions.append(entry)
     versions.sort(key=lambda v: v.get("n") or 1)
@@ -609,6 +659,7 @@ async def cleanup_trash(body: dict = Body(...)):
     for oid in res["trashed"]:
         _draft_path(oid).unlink(missing_ok=True)
         _mem.pop(oid, None)
+    _stacks_changed()
     return res
 
 

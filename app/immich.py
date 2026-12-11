@@ -123,6 +123,12 @@ class Immich:
     async def update_asset(self, asset_id: str, body: dict):
         return await self._req("PUT", f"/assets/{asset_id}", json=body)
 
+    async def stacks(self):
+        return await self._req("GET", "/stacks")
+
+    async def delete_stack(self, stack_id: str):
+        return await self._req("DELETE", f"/stacks/{stack_id}")
+
     async def create_stack(self, asset_ids: list[str]):
         return await self._req("POST", "/stacks", json={"assetIds": asset_ids})
 

@@ -14,10 +14,11 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
 const S = (f, a) => page.evaluate(f, a);
 const state = async () => (await fetch(mock + '/mock/state', { headers: { 'x-api-key': 'test-key' } })).json();
 const ready = () => page.waitForFunction(() => window.__darkroom.px && window.__darkroom.recipe && !window.__darkroom.saving, null, { timeout: 60000 });
-async function save(mode) {
+async function save(mode, stackMode = 'stack') {
   await page.locator('#btn-save').click();
   await page.waitForSelector('#modal:not(.hidden)');
   if (mode) await page.locator(`#modal input[value=${mode}]`).check();
+  await page.locator(`#modal input[value=${stackMode}]`).check();
   await page.screenshot({ path: `${out}/save-${mode || 'new'}.png` });
   await page.locator('#modal button.primary').click();
   await page.waitForSelector('#modal.hidden', { state: 'attached', timeout: 90000 });
@@ -80,5 +81,43 @@ await fetch(`${mock}/api/assets`, { method: 'DELETE', headers: { 'content-type':
 await page.goto(`${base}/#/`); await page.goto(`${base}/#/edit/${orig}`);
 await page.reload(); await ready();
 ok(await S(() => window.__darkroom.info.versions.length) === 1, 'trashed version is dropped from the list');
+
+// ---------------------------------------------------------------- stacking choice + library view
+const libNames = async () => {
+  await page.goto(`${base}/#/`); await page.reload();
+  await page.waitForSelector('.cell img');
+  await page.waitForTimeout(300);
+  return page.$$eval('.cell', (cs) => cs.map((c) => c.title + (c.querySelector('.tag:not(.raw)')?.textContent ? ' ' + c.querySelector('.tag:not(.raw)').textContent : '')));
+};
+let names = await libNames();
+ok(!names.includes('IMG_0001.CR2') && names.some((n) => n.startsWith('IMG_0001_edit.jpg ▤')), 'library: stacked original hidden, edit shown with stack count');
+const phone = await page.locator('.cell[title="PHONE_0003.jpg"]').getAttribute('data-id');
+await page.goto(`${base}/#/edit/${phone}`); await ready();
+await preset('Kräftig');
+await save(null, 'loose');
+st = await state();
+meta = st.meta[`${phone}:darkroom`];
+const p1 = meta.versions[0].editId;
+ok(meta.versions[0].stacked === false && !Object.values(st.stacks).some((x) => x.assets.includes(phone) || x.assets.includes(p1)), 'unedited photo saved as separate photo, no stack');
+names = await libNames();
+ok(names.includes('PHONE_0003.jpg') && names.includes('PHONE_0003_edit.jpg'), 'library shows original and separate edit');
+await page.goto(`${base}/#/edit/${phone}`); await ready();
+await preset('Schwarzweiß');
+await save('duplicate', 'stack');
+st = await state();
+const p2 = st.meta[`${phone}:darkroom`].versions[1].editId;
+let ps = Object.values(st.stacks).find((x) => x.assets.includes(phone));
+ok(ps && ps.primaryAssetId === p2 && !ps.assets.includes(p1), 'stacked duplicate: stack [v2, original], separate v1 stays out');
+await page.reload(); await ready();
+ok(await S((v) => window.__darkroom.target === v, p2), 'editing v2');
+await save('replace', 'loose');
+st = await state();
+meta = st.meta[`${phone}:darkroom`];
+ps = Object.values(st.stacks).find((x) => x.assets.includes(phone));
+ok(!ps && meta.versions.every((v) => v.stacked === false) && st.assets[p2].isTrashed, 'top version replaced unstacked -> stack dissolved');
+names = await libNames();
+ok(['PHONE_0003.jpg', 'PHONE_0003_edit.jpg', 'PHONE_0003_edit2.jpg'].every((n) => names.includes(n)), 'library shows all three separately');
+await page.screenshot({ path: `${out}/library.png` });
+
 ok(!errs.length, 'no page errors ' + errs.join('; '));
 await browser.close();

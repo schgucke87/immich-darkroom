@@ -105,7 +105,7 @@ function showView(v) {
   $('#dev-tools').classList.toggle('hidden', v !== 'develop');
   $$('.mode-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
   if (v === 'develop') requestAnimationFrame(() => { layout(); draw(); });
-  if (v === 'library' && !S.lib.items.length) loadGrid(true);
+  if (v === 'library' && (!S.lib.items.length || S.lib.stale)) { S.lib.stale = false; loadGrid(true); }
   if (v !== 'develop' && updates.ready) updates.apply();
 }
 $$('.mode-btn').forEach((b) => b.addEventListener('click', () => {
@@ -287,7 +287,7 @@ function renderVersions() {
   };
   for (const v of [...vs].reverse()) {
     const li = h('li', { class: v.editId === S.target ? 'current' : '', title: 'Diese Version bearbeiten' },
-      h('span', {}, v.name, h('span', { class: 'muted' }, ` · ${fmtDate(v.savedAt)}`)),
+      h('span', {}, v.name, h('span', { class: 'muted' }, ` · ${fmtDate(v.savedAt)}${v.stacked === false ? ' · eigenständig' : ''}`)),
       S.status?.publicUrl ? h('a', { class: 'x', href: `${S.status.publicUrl}/photos/${v.editId}`, target: '_blank', rel: 'noopener', title: 'In Immich öffnen', onclick: (e) => e.stopPropagation() }, '↗') : null);
     li.addEventListener('click', () => pick(v));
     ul.append(li);
@@ -1372,6 +1372,12 @@ function saveDialog() {
       h('label', { class: 'check' }, optUpd, h('span', {}, h('b', {}, `${cur.name} aktualisieren`), h('br'), h('span', { class: 'muted' }, 'Die bisherige Datei dieser Version wandert in den Immich-Papierkorb.'))),
       h('label', { class: 'check' }, optDup, h('span', {}, h('b', {}, `Als Duplikat speichern (Version ${nNew})`), h('br'), h('span', { class: 'muted' }, `${cur.name} bleibt erhalten – z. B. für eine Schwarzweiß- und eine Farbversion.`))))
     : h('div', { class: 'field hint' }, S.info?.versions?.length ? `Wird als zusätzliche Version ${nNew} gespeichert; die vorhandenen Versionen bleiben erhalten.` : '');
+  const stackPref = localStorage.getItem('darkroom-stack') !== '0';
+  const optStack = h('input', { type: 'radio', name: 'stackmode', value: 'stack', checked: stackPref });
+  const optLoose = h('input', { type: 'radio', name: 'stackmode', value: 'loose', checked: !stackPref });
+  const stackBox = h('div', { class: 'field save-mode' },
+    h('label', { class: 'check' }, optStack, h('span', {}, h('b', {}, 'Mit dem Original stapeln'), h('br'), h('span', { class: 'muted' }, 'In Immich ein Stapel: die Bearbeitung oben, das Original darunter.'))),
+    h('label', { class: 'check' }, optLoose, h('span', {}, h('b', {}, 'Als eigenständiges Foto (nicht stapeln)'), h('br'), h('span', { class: 'muted' }, 'Erscheint in Immich als zweites Foto neben dem Original. Die Regler bleiben trotzdem in Darkroom gespeichert.'))));
   fmt.value = localStorage.getItem('darkroom-fmt') || 'jpeg';
   const qrow = h('div', { class: 'field row gap' }, h('span', { style: 'width:70px' }, 'Qualität'), q, ql);
   const syncQ = () => qrow.classList.toggle('hidden', fmt.value !== 'jpeg');
@@ -1386,7 +1392,9 @@ function saveDialog() {
     status.innerHTML = '<span class="spinner"></span> Wird in voller Auflösung entwickelt und hochgeladen…';
     try {
       const mode = cur && optUpd.checked ? 'replace' : 'duplicate';
-      const res = await api(`/api/export/${S.id}`, { method: 'POST', json: { recipe: S.recipe, format: fmt.value, quality: +q.value, mode, editId: S.target } });
+      localStorage.setItem('darkroom-stack', optStack.checked ? '1' : '0');
+      const res = await api(`/api/export/${S.id}`, { method: 'POST', json: { recipe: S.recipe, format: fmt.value, quality: +q.value, mode, editId: S.target, stack: optStack.checked } });
+      S.lib.stale = true;
       S.info.versions = res.versions; S.info.editId = res.editId; S.target = res.editId; S.info.draft = null;
       renderVersions();
       modal(null);
@@ -1400,10 +1408,11 @@ function saveDialog() {
   });
   modal([
     h('h3', {}, 'In Immich speichern'),
-    h('div', { class: 'hint' }, 'Das Original bleibt unverändert. Die Bearbeitung wird als neues Foto hochgeladen und mit dem Original gestapelt (Bearbeitung oben). Alben, Favorit und EXIF-Daten werden übernommen.'),
+    h('div', { class: 'hint' }, 'Das Original bleibt unverändert. Die Bearbeitung wird als neues Foto hochgeladen; Alben, Favorit und EXIF-Daten werden übernommen.'),
     h('div', { class: 'field row gap' }, h('span', { style: 'width:70px' }, 'Format'), fmt),
     qrow,
     modeBox,
+    stackBox,
     status,
     h('div', { class: 'actions' }, cancel, go),
   ].filter(Boolean));
