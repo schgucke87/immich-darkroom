@@ -188,7 +188,8 @@ function cell(a) {
     h('span', { class: 'pick', 'aria-hidden': 'true' }),
     h('img', { src: `/api/thumb/${a.id}`, loading: 'lazy', alt: '' }),
     h('div', { class: 'tags' }, a.raw ? h('span', { class: 'tag raw' }, 'RAW') : null, a.stack ? h('span', { class: 'tag' }, `▤ ${a.stack}`) : null,
-      a.draft ? h('span', { class: 'tag draft', title: 'Ungespeicherte Änderungen (Entwurf)' }, '✎ Entwurf') : null),
+      a.draft ? h('span', { class: 'tag draft', title: 'Ungespeicherte Änderungen (Entwurf)' }, '✎ Entwurf') : null,
+      gpsTag(a.gps)),
     a.favorite ? h('span', { class: 'fav' }, '★') : null);
   c.addEventListener('click', (e) => {
     if (S.selecting || e.ctrlKey || e.metaKey || e.shiftKey) { pickCell(a.id, e.shiftKey); return; }
@@ -197,6 +198,111 @@ function cell(a) {
   // long press (touch) or right click starts selecting, like Lightroom mobile
   c.addEventListener('contextmenu', (e) => { e.preventDefault(); if (!S.sel.has(a.id)) pickCell(a.id, false); });
   return c;
+}
+
+const PIN = '<svg viewBox="0 0 24 24"><path d="M12 22s7-6.2 7-12a7 7 0 10-14 0c0 5.8 7 12 7 12z"/><circle cx="12" cy="10" r="2.5"/></svg>';
+const PIN_OFF = '<svg viewBox="0 0 24 24"><path d="M12 22s7-6.2 7-12a7 7 0 10-14 0c0 5.8 7 12 7 12z"/><path d="M3 3l18 18"/></svg>';
+function gpsTag(gps) {
+  if (gps == null) return null;
+  const t = h('span', { class: 'tag ' + (gps ? 'gps' : 'nogps'), title: gps ? 'Standort vorhanden' : 'Kein Standort' });
+  t.innerHTML = gps ? PIN : PIN_OFF;
+  return t;
+}
+function markGps(ids, on) {
+  const set = new Set(ids);
+  for (const a of S.lib.items) {
+    if (!set.has(a.id)) continue;
+    a.gps = on;
+    const c = $(`#grid .cell[data-id="${a.id}"] .tags`);
+    if (!c) continue;
+    c.querySelector('.gps, .nogps')?.remove();
+    const t = gpsTag(on); if (t) c.append(t);
+  }
+}
+
+// ---------------------------------------------------------------- develop: location (Dawarich geotagging)
+const osm = (lat, lon) => `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=16/${lat}/${lon}`;
+/** small OSM map tile with a marker at lat/lon */
+function mapTile(lat, lon) {
+  const z = 14, n = 2 ** z;
+  const x = ((lon + 180) / 360) * n;
+  const r = (lat * Math.PI) / 180;
+  const y = ((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * n;
+  const tx = Math.floor(x), ty = Math.floor(y);
+  const wrap = h('a', { class: 'loc-map', href: osm(lat, lon), target: '_blank', rel: 'noopener', title: 'Auf der Karte öffnen' });
+  const fx = (x - tx) * 256, fy = (y - ty) * 256;
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      const img = h('img', { src: `https://tile.openstreetmap.org/${z}/${(tx + dx + n) % n}/${ty + dy}.png`, alt: '', loading: 'lazy',
+        style: `left:calc(50% - ${(fx - dx * 256).toFixed(1)}px);top:calc(50% - ${(fy - dy * 256).toFixed(1)}px)` });
+      if (dx === 0 && dy === 0) img.addEventListener('error', () => wrap.classList.add('hidden'));
+      wrap.append(img);
+    }
+  }
+  const pin = h('span', { class: 'loc-pin' }); pin.innerHTML = PIN;
+  wrap.append(pin, h('span', { class: 'loc-attr' }, '© OpenStreetMap'));
+  return wrap;
+}
+function renderLocation(sugg) {
+  const body = $('#loc-body');
+  if (!body || !S.info) return;
+  const ex = S.info.exif || {};
+  body.innerHTML = '';
+  const has = ex.latitude != null && ex.longitude != null;
+  if (has) {
+    const place = [ex.city, ex.country].filter(Boolean).join(', ');
+    body.append(mapTile(ex.latitude, ex.longitude),
+      h('div', { class: 'loc-line' }, h('span', { class: 'gps-dot' }), place || 'Standort vorhanden'),
+      h('a', { href: osm(ex.latitude, ex.longitude), target: '_blank', rel: 'noopener', class: 'muted small-text' }, `${(+ex.latitude).toFixed(5)}, ${(+ex.longitude).toFixed(5)}`));
+  } else body.append(h('div', { class: 'loc-line muted' }, 'Kein Standort gespeichert.'));
+  if (!S.info.geotag) {
+    if (!has) body.append(h('div', { class: 'muted small-text' }, 'Zum Taggen Dawarich einrichten (Werkzeuge → Geotagging).'));
+    return;
+  }
+  if (sugg === 'loading') { body.append(h('div', { class: 'muted small-text' }, h('span', { class: 'spinner' }), ' Frage Dawarich…')); return; }
+  if (sugg) {
+    const m = sugg.match || sugg.nearest;
+    const when = new Date(sugg.taken).toLocaleString('de-DE');
+    if (m) {
+      const mins = Math.round(m.dt / 60);
+      const take = h('button', { class: 'small primary' }, has ? 'Standort ersetzen' : 'Standort übernehmen');
+      take.addEventListener('click', () => setLocation(m.lat, m.lon, take));
+      body.append(h('div', { class: 'loc-sugg' + (sugg.match ? '' : ' far') },
+        h('div', { class: 'small-text' }, h('b', {}, 'Dawarich: '), `${m.method}, ${mins < 1 ? '< 1' : mins} min Abstand`),
+        sugg.match ? null : h('div', { class: 'warn small-text' }, sugg.reason),
+        mapTile(m.lat, m.lon),
+        h('div', { class: 'muted small-text' }, `Aufnahme ${when} (${sugg.zone})`),
+        take));
+    } else body.append(h('div', { class: 'warn small-text' }, sugg.reason || 'Kein passender Punkt.'), h('div', { class: 'muted small-text' }, `Aufnahme ${when} (${sugg.zone})`));
+    return;
+  }
+  const btn = h('button', { class: 'small' + (has ? '' : ' primary') }, has ? 'Mit Dawarich vergleichen' : 'Mit Dawarich taggen');
+  btn.addEventListener('click', () => suggestLocation());
+  body.append(h('div', { class: 'row gap' }, btn));
+}
+async function suggestLocation() {
+  const id = S.id;
+  renderLocation('loading');
+  try {
+    const res = await api(`/api/geotag/suggest/${id}`);
+    if (S.id === id) renderLocation(res);
+  } catch (e) {
+    if (S.id === id) { renderLocation(); toast('Dawarich: ' + e.message, { error: true }); }
+  }
+}
+async function setLocation(lat, lon, btn) {
+  const id = S.id;
+  if (btn) { btn.disabled = true; btn.textContent = 'Speichert…'; }
+  try {
+    const res = await api(`/api/geotag/asset/${id}`, { method: 'PUT', json: { lat, lon } });
+    if (S.id === id) { Object.assign(S.info.exif, { latitude: lat, longitude: lon, city: null, country: null }); renderLocation(); }
+    markGps([id, ...res.tagged, S.openedVia].filter(Boolean), true);
+    pre.delete(id);
+    toast(`Standort gespeichert${res.tagged.length > 1 ? ` (Original + ${res.tagged.length - 1} ${res.tagged.length === 2 ? 'Version' : 'Versionen'})` : ''}.`);
+  } catch (e) {
+    toast('Standort speichern fehlgeschlagen: ' + e.message, { error: true });
+    if (btn) { btn.disabled = false; btn.textContent = 'Standort übernehmen'; }
+  }
 }
 
 // ---------------------------------------------------------------- library: selection, drafts, sync
@@ -453,6 +559,7 @@ async function openAsset(id) {
     renderVersions();
     refreshControls();
     updateSaveInfo();
+    renderLocation();
     stageMsg(null);
     layout(); draw();
     endPeek();

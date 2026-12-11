@@ -14,6 +14,38 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
 const state = async () => (await fetch(mock + '/mock/state', { headers: { 'x-api-key': 'test-key' } })).json();
 const byName = (st, n) => Object.values(st.assets).find((a) => a.originalFileName === n);
 
+const ready = () => page.waitForFunction(() => window.__darkroom.px && window.__darkroom.recipe && document.querySelector('#stage-msg').classList.contains('hidden'), null, { timeout: 90000 });
+// library: GPS indicator
+await page.goto(base + '/');
+await page.waitForSelector('.cell img');
+ok(await page.locator('.cell .tag.nogps').count() === 3 && await page.locator('.cell .tag.gps').count() === 0, 'library shows "no location" on all photos');
+let st0 = await state();
+const nefId = byName(st0, 'DSC_0002.NEF').id, cr2Id = byName(st0, 'IMG_0001.CR2').id;
+// develop: tag with Dawarich
+await page.goto(`${base}/#/edit/${nefId}`);
+await ready();
+ok(/Kein Standort/.test(await page.locator('#loc-body').textContent()), 'develop: no location shown');
+await page.locator('#loc-body button', { hasText: 'Mit Dawarich taggen' }).click();
+await page.waitForSelector('.loc-sugg');
+await page.screenshot({ path: `${out}/develop-loc.png` });
+await page.locator('.loc-sugg button', { hasText: 'Standort übernehmen' }).click();
+await page.waitForFunction(() => /Standort gespeichert/.test(document.querySelector('#toast').textContent));
+st0 = await state();
+ok(byName(st0, 'DSC_0002.NEF').exifInfo.latitude === 50.08, 'develop: location saved for the original');
+ok(/50\.08/.test(await page.locator('#loc-body').textContent()), 'develop: panel shows the new location');
+// photo without Dawarich data: explains why
+await page.goto(`${base}/#/edit/${cr2Id}`);
+await page.waitForFunction((id) => window.__darkroom.id === id, cr2Id);
+await ready();
+await page.locator('#loc-body button', { hasText: 'Mit Dawarich taggen' }).click();
+await page.waitForSelector('#loc-body .warn');
+ok(/Keine Dawarich-Punkte/.test(await page.locator('#loc-body').textContent()), 'develop: reason shown when Dawarich has no point');
+await page.goto(base + '/');
+await page.waitForSelector('.cell img');
+await page.reload();
+await page.waitForSelector('.cell img');
+ok(await page.locator('.cell .tag.gps').count() === 1, 'library shows location for the tagged photo');
+
 await page.goto(base + '/#/tools/geotag');
 await page.waitForSelector('.geo-status');
 ok(/Verbunden/.test(await page.locator('.geo-status').textContent()), 'Dawarich connection shown');
@@ -23,7 +55,7 @@ await page.locator('input[type=date]').nth(1).fill('2023-05-31');
 await page.locator('input[type=date]').nth(1).dispatchEvent('change');
 await page.locator('button', { hasText: 'Fotos ohne Standort suchen' }).click();
 await page.waitForSelector('.geo-row:not(.head)');
-ok(await page.locator('.geo-row:not(.head)').count() === 2, 'two photos with a matching point');
+ok(await page.locator('.geo-row:not(.head)').count() === 1, 'one more photo with a matching point');
 ok(/1 ohne/.test(await page.locator('.geo-list').textContent()), 'one photo without matching point');
 await page.screenshot({ path: `${out}/geotag.png` });
 await page.locator('button', { hasText: 'Standorte übernehmen' }).click();

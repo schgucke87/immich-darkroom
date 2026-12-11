@@ -252,6 +252,27 @@ class Geotagger:
                 })
         return {"matches": matches, "withoutLocation": len(items), "unmatched": unmatched, "scannedAt": time.time()}
 
+    async def suggest(self, asset: dict) -> dict:
+        """Dawarich location for one photo (also when it already has one)."""
+        s = self.settings
+        tol = s["tolerance"] * 60
+        t = taken_at(asset, s["timezone"])
+        zone = (asset.get("exifInfo") or {}).get("timeZone") or s["timezone"] + " (angenommen)"
+        if t is None:
+            return {"match": None, "reason": "Kein Aufnahmedatum"}
+        taken = datetime.fromtimestamp(t, timezone.utc).isoformat().replace("+00:00", "Z")
+        # look wider than the tolerance to tell the user how far the nearest point is
+        pts = await self.dawarich.points(t - max(tol, 6 * 3600), t + max(tol, 6 * 3600))
+        m = match(pts, t, tol, s.get("maxAccuracy") or 0)
+        out = {"match": m, "taken": taken, "zone": zone, "tolerance": s["tolerance"]}
+        if not m:
+            near = min(pts, key=lambda p: abs(p[0] - t)) if pts else None
+            out["reason"] = (f"Nächster Dawarich-Punkt {round(abs(near[0] - t) / 60)} min entfernt (erlaubt: {s['tolerance']} min)"
+                             if near else "Keine Dawarich-Punkte in ±6 Stunden um die Aufnahmezeit")
+            if near:
+                out["nearest"] = {"lat": round(near[1], 6), "lon": round(near[2], 6), "dt": round(abs(near[0] - t)), "method": "nächster Punkt (außerhalb der Toleranz)"}
+        return out
+
     async def apply(self, items: list[dict]) -> dict:
         sem = asyncio.Semaphore(4)
         done, failed = [], []

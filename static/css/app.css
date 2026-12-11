@@ -390,3 +390,19 @@ body.mobile .geo-row > :nth-child(n+4) { grid-column: 3; }
 body.mobile .geo-row.head { display: none; }
 .geo-row a { color: var(--accent); text-decoration: none; }
 .geo-row a:hover { text-decoration: underline; }
+
+/* GPS indicator + location panel */
+.cell .tag.gps, .cell .tag.nogps { display: inline-flex; align-items: center; padding: 1px 3px; }
+.cell .tag svg { width: 12px; height: 12px; fill: none; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.cell .tag.gps svg { stroke: #5fd08f; }
+.cell .tag.nogps svg { stroke: #8a93a3; }
+.loc-map { position: relative; display: block; height: 120px; border-radius: 6px; overflow: hidden; background: #1a2233; margin-bottom: 6px; }
+.loc-map img { position: absolute; width: 256px; height: 256px; filter: saturate(.7) brightness(.85); }
+.loc-attr { position: absolute; right: 3px; bottom: 2px; font-size: 9px; color: #333; background: rgba(255,255,255,.7); padding: 0 3px; border-radius: 2px; }
+.loc-pin { position: absolute; left: 50%; top: 50%; width: 26px; height: 26px; transform: translate(-50%, -100%); }
+.loc-pin svg { width: 100%; height: 100%; fill: var(--accent); stroke: #fff; stroke-width: 1.4; }
+.loc-line { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; }
+.gps-dot { width: 8px; height: 8px; border-radius: 50%; background: #5fd08f; flex: none; }
+.loc-sugg { margin-top: 8px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; display: grid; gap: 6px; }
+.loc-sugg.far { border-color: rgba(255, 190, 90, .4); }
+#loc-body .row { margin-top: 8px; }

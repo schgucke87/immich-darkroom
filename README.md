@@ -134,6 +134,13 @@ die dein [Dawarich](https://dawarich.app)-Server zur Aufnahmezeit aufgezeichnet 
 - Geschrieben wird über die Immich-API (Karte, Orte und Suche funktionieren sofort); die
   Originaldatei bleibt unverändert. Fotos mit Standort werden nie verändert.
 - Mit Darkroom gespeicherte Bearbeitungen übernehmen den Standort des Originals.
+- **Beim Bearbeiten:** Der Bereich **Standort** (links, am Handy unter „Vorgaben“) zeigt den
+  Standort mit kleiner Karte. „Mit Dawarich taggen“ fragt Dawarich nach der Position zur
+  Aufnahmezeit; „Standort übernehmen“ setzt sie für das Original und alle seine Versionen. Ohne
+  passenden Punkt steht dort, warum (z. B. „nächster Punkt 45 min entfernt“) – der nächste Punkt
+  lässt sich trotzdem übernehmen.
+- **Bibliothek:** Jede Miniatur zeigt, ob ein Standort vorhanden ist (grüne Stecknadel) oder nicht
+  (graue, durchgestrichene).
 
 ## Aufräumen: Originale löschen, Bearbeitung behalten
 

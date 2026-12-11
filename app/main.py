@@ -389,6 +389,8 @@ def _slim(a: dict) -> dict:
         "stack": (a.get("stack") or {}).get("assetCount") if a.get("stack") else None,
         "raw": E.is_raw_name(a.get("originalFileName") or ""),
         "thumbhash": a.get("thumbhash"),
+        # None = unknown (no EXIF in the response)
+        "gps": (a["exifInfo"].get("latitude") is not None) if a.get("exifInfo") else None,
     }
 
 
@@ -399,7 +401,7 @@ async def search(body: dict = Body(...)):
     q = (body.get("query") or "").strip()
     if body.get("drafts"):
         return await _draft_items()
-    base = {"page": page, "size": size, "type": "IMAGE"}
+    base = {"page": page, "size": size, "type": "IMAGE", "withExif": True}
     if body.get("albumId"):
         base["albumIds"] = [body["albumId"]]
     if body.get("favorites"):
@@ -507,7 +509,9 @@ async def asset_info(asset_id: str):
     cur = next((v for v in versions if v["editId"] == meta.get("editId")), versions[-1] if versions else None)
     return {
         "asset": _slim(a),
-        "exif": {k: exif.get(k) for k in ("make", "model", "lensModel", "fNumber", "exposureTime", "iso", "focalLength", "dateTimeOriginal")},
+        "exif": {k: exif.get(k) for k in ("make", "model", "lensModel", "fNumber", "exposureTime", "iso", "focalLength", "dateTimeOriginal",
+                                          "latitude", "longitude", "city", "state", "country", "timeZone")},
+        "geotag": bool(geotag.dawarich),
         "versions": [{**v, "name": _vname(v)} for v in versions],
         "saved": cur.get("recipe") if cur else None,
         "editId": cur["editId"] if cur else None,
@@ -1010,6 +1014,35 @@ async def geotag_apply(body: dict = Body(...)):
     if not items:
         raise HTTPException(400, "Keine Fotos ausgewählt")
     return await geotag.apply(items)
+
+
+@app.get("/api/geotag/suggest/{asset_id}")
+async def geotag_suggest(asset_id: str):
+    """Where was I when this photo was taken? (develop view)"""
+    if not geotag.dawarich:
+        raise HTTPException(400, "Dawarich ist nicht eingerichtet")
+    a = await immich.asset(asset_id)
+    try:
+        return await geotag.suggest(a)
+    except DawarichError as e:
+        raise HTTPException(502, str(e))
+
+
+@app.put("/api/geotag/asset/{asset_id}")
+async def geotag_set(asset_id: str, body: dict = Body(...)):
+    """Set the location of a photo and of its saved versions."""
+    try:
+        lat, lon = float(body["lat"]), float(body["lon"])
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(400, "lat/lon fehlen")
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        raise HTTPException(400, "ungültige Koordinaten")
+    meta = await immich.get_metadata(asset_id, META_KEY) or {}
+    ids = [asset_id] + [v["editId"] for v in await _live_versions(meta)] if meta else [asset_id]
+    res = await geotag.apply([{"id": i, "lat": lat, "lon": lon} for i in ids])
+    if asset_id not in res["tagged"]:
+        raise HTTPException(502, res["failed"][0]["error"] if res["failed"] else "fehlgeschlagen")
+    return {"ok": True, "tagged": res["tagged"], "lat": lat, "lon": lon}
 
 
 @app.post("/api/geotag/run")
