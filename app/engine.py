@@ -111,7 +111,19 @@ def is_raw_name(name: str) -> bool:
     return name.rsplit(".", 1)[-1].lower() in RAW_EXTENSIONS
 
 
+def _darkroom_dng(data: bytes, filename: str) -> Decoded | None:
+    """Linear DNGs written by Darkroom (HDR, panorama, denoise)."""
+    if not filename.lower().endswith(".dng"):
+        return None
+    from .merge import read_dng
+
+    img = read_dng(data)
+    return Decoded(img=img, mode="raw") if img is not None else None
+
+
 def decode_bytes(data: bytes, filename: str) -> Decoded:
+    if (own := _darkroom_dng(data, filename)) is not None:
+        return own
     if is_raw_name(filename):
         try:
             return _decode_raw(data)
@@ -144,6 +156,9 @@ def decode_preview(data: bytes, filename: str, long_edge: int) -> tuple[Decoded,
     """Fast decode for the preview only: RAWs are developed at half size
     (no demosaicing, about twice as fast) when that is still large enough.
     Returns the decoded image and the full-resolution output size."""
+    if (own := _darkroom_dng(data, filename)) is not None:
+        h, w = own.img.shape[:2]
+        return own, w, h
     if is_raw_name(filename):
         try:
             with rawpy.imread(io.BytesIO(data)) as raw:

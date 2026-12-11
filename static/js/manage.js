@@ -366,3 +366,75 @@ export function compareView(ids) {
   requestAnimationFrame(layoutAll);
   return { close, panes };
 }
+
+// ---------------------------------------------------------------- photo merge (HDR / panorama) -> new DNG in Immich
+export function mergeDialog(ids) {
+  const { h } = C;
+  let kind = ids.length <= 5 ? 'hdr' : 'pano';
+  const radio = (v, label, sub) => {
+    const r = h('input', { type: 'radio', name: 'merge-kind', value: v, checked: kind === v });
+    r.addEventListener('change', () => { kind = v; sync(); });
+    return h('label', { class: 'check' }, r, h('span', {}, h('b', {}, label), h('br'), h('span', { class: 'muted' }, sub)));
+  };
+  const chk = (label, on) => { const i = h('input', { type: 'checkbox', checked: on }); return [i, h('label', { class: 'check' }, i, h('span', {}, label))]; };
+  const [align, alignL] = chk('Automatisch ausrichten (aus der Hand fotografiert)', true);
+  const ghost = h('select', {}, ...[['0', 'Aus'], ['1', 'Niedrig'], ['2', 'Mittel'], ['3', 'Hoch']].map(([v, t]) => h('option', { value: v }, t)));
+  const [hStack, hStackL] = chk('Mit den Ausgangsfotos stapeln', true);
+  const [hLens, hLensL] = chk('Objektivprofil vorher anwenden', false);
+  const [hAuto, hAutoL] = chk('Auto-Tonwert beim ersten Öffnen', true);
+  const [pAuto, pAutoL] = chk('Auto-Tonwert beim ersten Öffnen', false);
+  const proj = h('select', {}, ...[['spherical', 'Kugel (für weite Panoramen)'], ['cylindrical', 'Zylinder'], ['perspective', 'Perspektivisch (gerade Linien, wenige Fotos)']].map(([v, t]) => h('option', { value: v }, t)));
+  const [crop, cropL] = chk('Automatisch zuschneiden (keine leeren Ränder)', true);
+  const [pLens, pLensL] = chk('Objektivprofil vorher anwenden (empfohlen)', true);
+  const [pStack, pStackL] = chk('Mit den Ausgangsfotos stapeln', false);
+  const hdrBox = h('div', { class: 'merge-opts' }, alignL, h('div', { class: 'field' }, h('span', {}, 'Geisterbilder'), ghost), hAutoL, hLensL, hStackL);
+  const panoBox = h('div', { class: 'merge-opts' }, h('div', { class: 'field' }, h('span', {}, 'Projektion'), proj), cropL, pLensL, pAutoL, pStackL);
+  const prog = h('div', { class: 'progress hidden' }, h('div', { class: 'bar' }));
+  const status = h('div', { class: 'hint' }, 'Das Ergebnis wird als neues DNG in Immich gespeichert und lässt sich wie ein RAW entwickeln. Die Ausgangsfotos bleiben unverändert.');
+  const go = h('button', { class: 'primary' }, 'Zusammenfügen');
+  const close = h('button', {}, 'Abbrechen');
+  let timer = 0;
+  close.addEventListener('click', () => { clearTimeout(timer); C.modal(null); });
+  function sync() {
+    hdrBox.classList.toggle('hidden', kind !== 'hdr');
+    panoBox.classList.toggle('hidden', kind !== 'pano');
+    go.disabled = kind === 'hdr' && ids.length > 9;
+  }
+  go.addEventListener('click', async () => {
+    const options = kind === 'hdr'
+      ? { align: align.checked, deghost: +ghost.value, stack: hStack.checked, lens: hLens.checked, autoTone: hAuto.checked }
+      : { projection: proj.value, autoCrop: crop.checked, lens: pLens.checked, stack: pStack.checked, autoTone: pAuto.checked };
+    go.disabled = true;
+    [...hdrBox.querySelectorAll('input,select'), ...panoBox.querySelectorAll('input,select')].forEach((x) => { x.disabled = true; });
+    let job;
+    try { job = await C.api('/api/merge', { method: 'POST', json: { kind, ids, options } }); } catch (e) { go.disabled = false; C.toast(e.message, { error: true }); return; }
+    prog.classList.remove('hidden');
+    close.textContent = 'Im Hintergrund weiter';
+    const poll = async () => {
+      try { job = await C.api(`/api/merge/${job.id}`); } catch (e) { status.textContent = e.message; return; }
+      prog.firstChild.style.width = `${Math.round(job.progress * 100)}%`;
+      status.textContent = job.state === 'failed' ? `Fehlgeschlagen: ${job.error}` : job.step;
+      if (job.state === 'done') {
+        prog.firstChild.style.width = '100%';
+        status.textContent = `Fertig: ${job.name} ist in Immich.`;
+        close.textContent = 'Schließen';
+        const open = h('button', { class: 'primary' }, 'Öffnen');
+        open.addEventListener('click', () => { C.modal(null); C.openEdit(job.newId); });
+        go.replaceWith(open);
+        C.reload?.();
+        return;
+      }
+      if (job.state === 'failed') { close.textContent = 'Schließen'; return; }
+      timer = setTimeout(poll, 800);
+    };
+    poll();
+  });
+  sync();
+  C.modal([h('div', { class: 'merge-dialog settings' },
+    h('h3', {}, `Zusammenfügen · ${ids.length} Fotos`),
+    h('div', { class: 'save-mode' },
+      radio('hdr', 'HDR', 'Belichtungsreihe zu einem Bild mit großem Dynamikumfang'),
+      radio('pano', 'Panorama', 'Überlappende Fotos zu einem Panorama')),
+    hdrBox, panoBox, prog, status,
+    h('div', { class: 'actions' }, close, go))]);
+}

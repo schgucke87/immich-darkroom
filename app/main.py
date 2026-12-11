@@ -27,6 +27,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import engine as E
 from . import lens as LZ
+from . import merge as MG
 from .auth import Auth, safe_next, slow_fail
 from .cleanup import Cleanup
 from .geotag import DawarichError, Geotagger
@@ -740,6 +741,7 @@ async def asset_info(asset_id: str):
                                           "latitude", "longitude", "city", "state", "country", "timeZone")},
         "geotag": bool(geotag.dawarich),
         "description": exif.get("description") or "",
+        "merged": meta.get("merged"),
         "tags": _tag_list(a.get("tags")),
         "versions": [{**v, "name": _vname(v)} for v in versions],
         "saved": cur.get("recipe") if cur else None,
@@ -1088,7 +1090,7 @@ def _exiftool_copy(src: bytes, src_name: str, dst: bytes, dst_ext: str, w: int, 
             "exiftool", "-q", "-q", "-overwrite_original", "-m",
             "-TagsFromFile", str(sp),
             "-all:all", "--ICC_Profile:all", "--ThumbnailImage", "--PreviewImage", "--JpgFromRaw",
-            "--OtherImage", "--MakerNotes:all", "--Orientation",
+            "--OtherImage", "--MakerNotes", "--MakerNotes:all", "--Orientation",
             "-Orientation=1", "-n",
             f"-ExifImageWidth={w}", f"-ExifImageHeight={h}",
             "-Software=Immich Darkroom",
@@ -1443,6 +1445,203 @@ async def download_file(jid: str):
     ext = j["name"].rsplit(".", 1)[-1].lower()
     mime = {"jpg": "image/jpeg", "tif": "image/tiff", "zip": "application/zip"}.get(ext, "application/octet-stream")
     return FileResponse(j["path"], media_type=mime, filename=j["name"])
+
+
+# ------------------------------------------------------------------ photo merge (HDR / panorama)
+_DNG_TAGS = ("UniqueCameraModel", "LocalizedCameraModel", "DNGVersion", "DNGBackwardVersion", "ColorMatrix1", "ColorMatrix2",
+             "ColorMatrix3", "CameraCalibration1", "CameraCalibration2", "ForwardMatrix1", "ForwardMatrix2", "ReductionMatrix1",
+             "ReductionMatrix2", "AnalogBalance", "AsShotNeutral", "AsShotWhiteXY", "BaselineExposure", "BaselineNoise",
+             "BaselineSharpness", "LinearResponseLimit", "CalibrationIlluminant1", "CalibrationIlluminant2", "BlackLevel",
+             "BlackLevelRepeatDim", "BlackLevelDeltaH", "BlackLevelDeltaV", "WhiteLevel", "DefaultScale", "DefaultCropOrigin",
+             "DefaultCropSize", "BestQualityScale", "LinearizationTable", "ActiveArea", "MaskedAreas", "OpcodeList1", "OpcodeList2",
+             "OpcodeList3", "ProfileName", "ProfileCalibrationSignature", "ProfileHueSatMapData1", "ProfileHueSatMapData2",
+             "ProfileLookTableData", "ProfileToneCurve", "ProfileEmbedPolicy", "DefaultBlackRender", "NewRawImageDigest",
+             "RawDataUniqueID", "OriginalRawFileName", "CameraCalibrationSig", "AsShotProfileName", "NoiseProfile",
+             "BaselineExposureOffset", "DefaultUserCrop", "CFAPattern", "CFARepeatPatternDim", "CFAPlaneColor", "CFALayout")
+
+
+def _exif_into_dng(src: bytes, src_name: str, dng: bytes, w: int, h: int, keep_lens: bool, extra: list[str]) -> bytes:
+    """Camera, date, GPS etc. from the source photo into a merged DNG (without
+    touching the DNG's own colour tags)."""
+    if not shutil.which("exiftool"):
+        return dng
+    with tempfile.TemporaryDirectory() as td:
+        sp = Path(td) / ("src." + src_name.rsplit(".", 1)[-1].lower())
+        dp = Path(td) / "out.dng"
+        sp.write_bytes(src)
+        dp.write_bytes(dng)
+        lens = [] if keep_lens else [f"--{t}" for t in ("LensModel", "Lens", "LensInfo", "LensMake", "LensSerialNumber", "LensID", "LensType", "XMP-aux:Lens", "XMP-aux:LensID", "XMP-aux:LensInfo")]
+        cmd = [
+            "exiftool", "-q", "-q", "-overwrite_original", "-m",
+            "-TagsFromFile", str(sp),
+            "-EXIF:all", "-XMP:all", "-IPTC:all", "-GPS:all",
+            "--MakerNotes", "--MakerNotes:all", "--Orientation", "--ImageWidth", "--ImageHeight", "--ExifImageWidth", "--ExifImageHeight",
+            "--Software", "--ThumbnailImage", "--PreviewImage", "--JpgFromRaw", "--OtherImage",
+            *[f"--{t}" for t in _DNG_TAGS],
+            "-Orientation=1", "-n", f"-ExifImageWidth={w}", f"-ExifImageHeight={h}",
+            *lens, *extra,
+            str(dp),
+        ]
+        r = subprocess.run(cmd, capture_output=True, timeout=180)
+        if r.returncode != 0:
+            log.warning("exiftool (dng) failed: %s", r.stderr.decode()[:300])
+            return dng
+        out = dp.read_bytes()
+        back = MG.read_dng(out)  # our colour tags must have survived
+        if back is None or back.shape[:2] != (h, w):
+            log.warning("exiftool changed the DNG structure - keeping it without camera metadata")
+            return dng
+        return out
+
+
+class Merges:
+    """HDR and panorama merges in the background; the result is uploaded to
+    Immich as a new linear DNG (the sources stay untouched)."""
+
+    def __init__(self):
+        self.jobs: dict[str, dict] = {}
+        self.lock = asyncio.Lock()
+
+    def public(self, j: dict) -> dict:
+        return {k: j[k] for k in ("id", "kind", "state", "progress", "step", "error", "newId", "name")}
+
+    def start(self, kind: str, ids: list[str], opts: dict) -> dict:
+        for k in [k for k, j in self.jobs.items() if time.time() - j["t"] > 7200]:
+            del self.jobs[k]
+        jid = uuid.uuid4().hex[:12]
+        j = self.jobs[jid] = {"id": jid, "kind": kind, "state": "queued", "progress": 0.0, "step": "Wartet…", "error": None,
+                              "newId": None, "name": None, "t": time.time()}
+        asyncio.create_task(self.run(j, ids, opts))
+        return self.public(j)
+
+    async def run(self, j: dict, ids: list[str], opts: dict):
+        async with self.lock:  # one merge at a time (memory)
+            j["state"] = "running"
+            try:
+                await self._run(j, ids, opts)
+                j.update(state="done", progress=1.0, step="Fertig")
+            except Exception as e:
+                log.exception("merge failed")
+                j.update(state="failed", error=str(getattr(e, "detail", e))[:300])
+
+    async def _run(self, j: dict, ids: list[str], opts: dict):
+        kind = j["kind"]
+        src_ids = list(dict.fromkeys([await _original_of(i) for i in ids]))
+        if len(src_ids) < 2:
+            raise ValueError("Mindestens zwei verschiedene Fotos auswählen")
+        assets = [await immich.asset(i) for i in src_ids]
+        n = len(assets)
+        j["step"] = "Fotos werden geladen…"
+        cache: dict[int, np.ndarray] = {}
+        keep_all = n <= 4
+        use_lens = bool(opts.get("lens", True))
+
+        async def decode(i: int) -> np.ndarray:
+            if i in cache:
+                return cache[i]
+            a = assets[i]
+            data = await original_bytes(a)
+            dec = await run_in_threadpool(E.decode_bytes, data, a.get("originalFileName", ""))
+            img = dec.img
+            if use_lens:
+                H, W = img.shape[:2]
+                prof = LZ.profile(a.get("exifInfo") or {}, W, H)
+                if prof:
+                    img = await run_in_threadpool(MG.lens_correct, img, prof)
+            if keep_all:
+                cache[i] = img
+            return img
+
+        loop = asyncio.get_running_loop()
+
+        def prog(f, t=""):
+            j["progress"] = round(0.1 + 0.75 * float(f), 3)
+            if t:
+                j["step"] = t
+
+        if kind == "hdr":
+            frames = []
+            for i in range(n):
+                frames.append(await decode(i))
+                j["progress"] = round(0.1 * (i + 1) / n, 3)
+            out = await run_in_threadpool(MG.hdr_merge, frames, bool(opts.get("align", True)), int(opts.get("deghost", 0)), prog)
+            del frames
+        else:
+            # the stitcher calls load() from its worker thread
+            def load_sync(i):
+                return asyncio.run_coroutine_threadsafe(decode(i), loop).result()
+
+            out = await run_in_threadpool(MG.pano_merge, load_sync, n, opts.get("projection", "spherical"), bool(opts.get("autoCrop", True)), prog)
+        cache.clear()
+        h, w = out.shape[:2]
+        j["step"] = "DNG wird geschrieben…"
+        j["progress"] = 0.88
+        dng = await run_in_threadpool(MG.write_dng, out)
+        del out
+        # metadata from the middle photo (by time)
+        assets_t = sorted(assets, key=lambda a: a.get("fileCreatedAt") or "")
+        ref = assets_t[len(assets_t) // 2]
+        src = _orig_path(ref)
+        if not src.exists():
+            await original_bytes(ref)
+        label = "HDR" if kind == "hdr" else "Panorama"
+        rx = ref.get("exifInfo") or {}
+        extra = [f"-XMP-dc:Description=Darkroom {label} aus {n} Fotos"] if not rx.get("description") else []
+        if kind == "hdr" and rx.get("lensModel"):  # often only in the maker notes, which are not copied
+            extra.append(f"-EXIF:LensModel={rx['lensModel']}")
+        dng = await run_in_threadpool(_exif_into_dng, src.read_bytes(), ref.get("originalFileName", "x.jpg"), dng, w, h, kind == "hdr", extra)
+        stem = (assets_t[0].get("originalFileName") or "photo").rsplit(".", 1)[0]
+        name = f"{stem}-{'HDR' if kind == 'hdr' else 'Pano'}.dng"
+        j["step"] = "Wird zu Immich hochgeladen…"
+        j["progress"] = 0.93
+        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        up = await immich.upload(dng, name, "image/x-adobe-dng", file_created_at=ref.get("fileCreatedAt") or now, file_modified_at=now,
+                                 metadata=[{"key": META_KEY, "value": {"merged": {"kind": kind, "sources": src_ids, "savedAt": now, "options": opts}}}])
+        new_id = up["id"]
+        j.update(newId=new_id, name=name)
+        try:
+            await immich.copy_asset(ref["id"], new_id)  # albums, shared links
+            tids = list(dict.fromkeys(t["id"] for a in assets for t in a.get("tags") or []))
+            if tids:
+                await immich.tags_assign(tids, [new_id])
+            x = ref.get("exifInfo") or {}
+            if x.get("latitude") is not None and x.get("longitude") is not None:
+                await immich.update_asset(new_id, {"latitude": x["latitude"], "longitude": x["longitude"]})
+            if opts.get("stack", kind == "hdr"):
+                await immich.create_stack([new_id] + src_ids)
+                _stacks_changed()
+        except ImmichError as e:
+            log.warning("merge post-processing: %s", e)
+
+
+merges = Merges()
+
+
+@app.post("/api/merge")
+async def merge_start(body: dict = Body(...)):
+    ids = [i for i in body.get("ids") or [] if isinstance(i, str)]
+    kind = body.get("kind")
+    if kind not in ("hdr", "pano"):
+        raise HTTPException(400, "kind: hdr oder pano")
+    if not 2 <= len(ids) <= (9 if kind == "hdr" else 60):
+        raise HTTPException(400, "HDR: 2–9 Fotos, Panorama: 2–60 Fotos")
+    o = body.get("options") or {}
+    opts = {"lens": bool(o.get("lens", kind == "pano")), "stack": bool(o.get("stack", kind == "hdr")),
+            "autoTone": bool(o.get("autoTone", kind == "hdr"))}
+    if kind == "hdr":
+        opts |= {"align": bool(o.get("align", True)), "deghost": max(0, min(3, int(o.get("deghost") or 0)))}
+    else:
+        opts |= {"projection": o.get("projection") if o.get("projection") in ("spherical", "cylindrical", "perspective") else "spherical",
+                 "autoCrop": bool(o.get("autoCrop", True))}
+    return merges.start(kind, ids, opts)
+
+
+@app.get("/api/merge/{jid}")
+async def merge_state(jid: str):
+    j = merges.jobs.get(jid)
+    if not j:
+        raise HTTPException(404, "nicht gefunden")
+    return merges.public(j)
 
 
 # ------------------------------------------------------------------ cleanup

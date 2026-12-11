@@ -2,7 +2,7 @@ import { Renderer, parseProxy } from './shader.js';
 import { initTools } from './tools.js';
 import { outToSrc, srcToOut, geoMatrix, applyH } from './geo.js';
 import { initLocal } from './local.js';
-import { initManage, renderKeywords, keywordsDialog, exportDialog, compareView, loadTags, tagName } from './manage.js';
+import { initManage, renderKeywords, keywordsDialog, exportDialog, compareView, mergeDialog, loadTags, tagName } from './manage.js';
 import {
   defaultRecipe, mergeRecipe, clone, curveLut, wbMult, wbFromNeutral, isDefaultCurve,
   HSL_NAMES, HSL_COLORS,
@@ -603,6 +603,7 @@ function updateSelBar() {
   $('#sel-sync').disabled = !n;
   $('#sel-kw').disabled = !n;
   $('#sel-export').disabled = !n;
+  $('#sel-merge').disabled = n < 2;
   $('#sel-compare').disabled = n < 2 || n > 4;
   $('#sel-compare').title = n > 4 ? 'Bis zu 4 Fotos vergleichen' : 'Ausgewählte Fotos nebeneinander vergleichen (C)';
 }
@@ -644,8 +645,9 @@ $('#sel-sync').addEventListener('click', () => openSync([...S.sel]));
 $('#sel-compare').addEventListener('click', () => { if (S.sel.size >= 2) compareView([...S.sel]); });
 $('#sel-kw').addEventListener('click', () => { if (S.sel.size) keywordsDialog([...S.sel]); });
 $('#sel-export').addEventListener('click', () => { if (S.sel.size) exportDialog([...S.sel]); });
+$('#sel-merge').addEventListener('click', () => { if (S.sel.size >= 2) mergeDialog([...S.sel]); });
 initManage({
-  api, h, $, modal, toast, setFlags, items: () => S.lib.items, saveDraft: () => saveDraftNow(),
+  api, h, $, modal, toast, setFlags, items: () => S.lib.items, saveDraft: () => saveDraftNow(), reload: () => loadGrid(true),
   openEdit: (id) => { S.navDir = 1; S.openedVia = null; location.hash = `#/edit/${id}`; },
 });
 if (S.lib.filters?.tag) loadTags().then(updateFilterUi);
@@ -848,6 +850,7 @@ async function openAsset(id) {
     loadLens();
     stageMsg(null);
     layout(); draw();
+    if (!recipe && info.merged?.options?.autoTone) autoTone(); // like Lightroom's HDR "Auto settings"
     endPeek();
     if (note) toast(note);
     setTimeout(() => { if (S.id === id) { prefetchNext(); preloadPeeks(); } }, 500);
