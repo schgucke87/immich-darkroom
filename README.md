@@ -30,6 +30,21 @@ Sie greift über die Immich-API auf deine Bibliothek zu. Das **Original bleibt i
   vorgeladen. Am Rechner lädt der Browser die Vorschau komplett vor, am Handy bereitet nur der
   Server sie vor (spart mobile Daten). Einstellbar unter ⚙ Einstellungen.
 
+## Schnelles Laden
+
+- **Sofort ein Bild:** Beim Öffnen erscheint sofort Immichs fertige Vorschau, bis die bearbeitbare
+  Version da ist.
+- **Vorschaugröße** (⚙ Einstellungen): Groß 2048 px, Mittel 1536 px (etwa halb so viele Daten),
+  Klein 1024 px (etwa ein Viertel). „Automatisch“ nimmt am Rechner Groß, am Handy 1280 px.
+  1:1-Ansicht und Speichern nutzen immer die volle Auflösung.
+- **Kompakte Übertragung:** Die Vorschaudaten werden verlustfrei kompakter übertragen
+  (bei 2048 px etwa 10–13 MB statt 22 MB).
+- **Vorschau-Cache:** Fertige Vorschauen liegen auf dem Server in `/data/proxies`. Ein Foto, das
+  schon einmal offen oder vorgeladen war, ist in Sekundenbruchteilen wieder da – ohne neue
+  RAW-Entwicklung.
+- **Schnellere RAW-Vorschau:** Für die Vorschau wird ein RAW in halber Auflösung entwickelt (etwa doppelt
+  so schnell). Die volle Entwicklung passiert erst für die 1:1-Ansicht oder beim Speichern.
+
 ## Touch-Gesten
 
 Funktionieren immer – am Handy, auf Tablets und auf Touch-Laptops, auch im Desktop-Layout:
@@ -146,8 +161,9 @@ Danach: *Docker → Add Container → Template: immich-darkroom*.
 | `APP_USERNAME` | Benutzername für die Anmeldeseite (empfohlen; Groß-/Kleinschreibung egal) |
 | `APP_PASSWORD` | Passwort für die Anmeldeseite. **Dringend empfohlen**, denn wer die App erreicht, kann mit deinem API-Key arbeiten. Ohne Passwort ist die App offen. |
 | `SESSION_DAYS` | wie lange „Angemeldet bleiben“ gilt (Standard 30, höchstens 400 Tage – mehr speichern Browser nicht) |
-| `PROXY_SIZE` | lange Kante der Live-Vorschau (Standard 2048) |
+| `PROXY_SIZE` | größte erlaubte lange Kante der Live-Vorschau (Standard 2048; die Größe wählst du in ⚙ Einstellungen) |
 | `CACHE_MB` | Platz für zwischengespeicherte Originale in `/data` |
+| `PROXY_CACHE_MB` | Platz für fertige Vorschauen in `/data/proxies` (Standard 1500, je 3–12 MB) |
 | `MEM_IMAGES` | Anzahl entwickelter Bilder im RAM (je ca. 0,5–1 GB) |
 
 Alternativ mit Docker Compose: siehe `docker-compose.yml`.

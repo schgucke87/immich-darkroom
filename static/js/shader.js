@@ -223,15 +223,36 @@ function compile(gl, type, src) {
   return s;
 }
 
+/** undo the server's transport encoding: high/low byte planes, row-wise delta per channel */
+function unpackPlane(buf, off, rows, cols, ch) {
+  const n = rows * cols;
+  const hi = new Uint8Array(buf, off, n), lo = new Uint8Array(buf, off + n, n);
+  const out = new Uint16Array(n);
+  for (let r = 0, i = 0; r < rows; r++) {
+    const end = i + cols;
+    for (let k = 0; k < ch && i < end; k++, i++) out[i] = (hi[i] << 8) | lo[i];
+    for (; i < end; i++) out[i] = (((hi[i] << 8) | lo[i]) + out[i - ch]) & 0xffff;
+  }
+  return out;
+}
 export function parseProxy(buf) {
   const dv = new DataView(buf);
   const magic = String.fromCharCode(...new Uint8Array(buf, 0, 4));
-  if (magic !== 'DRK1') throw new Error('bad proxy');
+  if (magic !== 'DRK1' && magic !== 'DRK2') throw new Error('bad proxy');
   const hl = dv.getUint32(4, true);
   const header = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 8, hl)));
   const base = 8 + hl;
   const o = header.offsets;
   const { w, h, qw, qh } = header;
+  if (header.enc === 'delta-split') {
+    return {
+      ...header,
+      rgb: unpackPlane(buf, base + o.rgb, h, w * 3, 3),
+      t: unpackPlane(buf, base + o.t, h, w, 1),
+      c: unpackPlane(buf, base + o.c, qh, qw, 1),
+      b: unpackPlane(buf, base + o.b, qh, qw, 1),
+    };
+  }
   return {
     ...header,
     rgb: new Uint16Array(buf, base + o.rgb, w * h * 3),

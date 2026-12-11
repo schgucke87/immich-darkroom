@@ -135,6 +135,30 @@ def _decode_raw(data: bytes) -> Decoded:
     return Decoded(img=img, mode="raw")
 
 
+def decode_preview(data: bytes, filename: str, long_edge: int) -> tuple[Decoded, int, int]:
+    """Fast decode for the preview only: RAWs are developed at half size
+    (no demosaicing, about twice as fast) when that is still large enough.
+    Returns the decoded image and the full-resolution output size."""
+    if is_raw_name(filename):
+        try:
+            with rawpy.imread(io.BytesIO(data)) as raw:
+                s = raw.sizes
+                full_w, full_h = (s.height, s.width) if s.flip in (5, 6) else (s.width, s.height)
+                if max(full_w, full_h) // 2 >= long_edge * 0.9:
+                    rgb = raw.postprocess(
+                        output_color=rawpy.ColorSpace.Rec2020, output_bps=16, gamma=(1, 1),
+                        no_auto_bright=True, use_camera_wb=True,
+                        highlight_mode=rawpy.HighlightMode.Blend, user_flip=None, half_size=True,
+                    )
+                    img = rgb.astype(np.float32) * np.float32(RAW_BASELINE / 65535.0)
+                    return Decoded(img=img, mode="raw"), full_w, full_h
+        except rawpy.LibRawError:
+            pass
+    dec = decode_bytes(data, filename)
+    h, w = dec.img.shape[:2]
+    return dec, w, h
+
+
 def _decode_pillow(data: bytes) -> Decoded:
     im = Image.open(io.BytesIO(data))
     im = ImageOps.exif_transpose(im)

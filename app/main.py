@@ -36,6 +36,7 @@ logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 PROXY_SIZE = int(os.environ.get("PROXY_SIZE", "2048"))
 CACHE_MB = int(os.environ.get("CACHE_MB", "2000"))
+PROXY_CACHE_MB = int(os.environ.get("PROXY_CACHE_MB", "1500"))  # ready previews (~5-12 MB each)
 MEM_IMAGES = int(os.environ.get("MEM_IMAGES", "2"))
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
 META_KEY = "darkroom"
@@ -57,6 +58,7 @@ APP_VERSION = os.environ.get("APP_VERSION") or _app_version()
 
 (DATA / "originals").mkdir(parents=True, exist_ok=True)
 (DATA / "drafts").mkdir(parents=True, exist_ok=True)
+(DATA / "proxies").mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(title="Immich Darkroom")
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=4)
@@ -159,31 +161,94 @@ class Loaded:
 
     def proxy_payload(self, size: int = PROXY_SIZE) -> bytes:
         if size not in self._proxy:
-            p = E.resize_long(self.img, size)
-            m = E.blur_maps(p)
-            h, w = p.shape[:2]
-            qw, qh = max(1, math.ceil(w / 4)), max(1, math.ceil(h / 4))
-            import cv2
-
-            c = cv2.resize(m["c"], (qw, qh), interpolation=cv2.INTER_AREA)
-            b = cv2.resize(m["b"], (qw, qh), interpolation=cv2.INTER_AREA)
-            parts = [
-                np.ascontiguousarray(p, np.float16).tobytes(),
-                np.ascontiguousarray(m["t"], np.float16).tobytes(),
-                np.ascontiguousarray(c, np.float16).tobytes(),
-                np.ascontiguousarray(b, np.float16).tobytes(),
-            ]
             H, W = self.img.shape[:2]
-            header = {"w": w, "h": h, "qw": qw, "qh": qh, "mode": self.mode, "fullW": W, "fullH": H}
-            offs, pos = {}, 0
-            for name, part in zip(("rgb", "t", "c", "b"), parts):
-                offs[name] = pos
-                pos += len(part)
-            header["offsets"] = offs
-            hj = json.dumps(header).encode()
-            hj += b" " * ((-len(hj) - 8) % 4)
-            self._proxy[size] = b"DRK1" + struct.pack("<I", len(hj)) + hj + b"".join(parts)
+            self._proxy[size] = build_proxy(self.img, self.mode, W, H, size)
         return self._proxy[size]
+
+
+def _pack_plane(a: np.ndarray, ch: int) -> bytes:
+    """float16 plane -> row-wise delta (per channel) -> high bytes, low bytes.
+    Neighbouring pixels are similar, so this compresses far better."""
+    u = np.ascontiguousarray(a, np.float16).view(np.uint16).reshape(a.shape[0], -1)
+    d = u.copy()
+    d[:, ch:] -= u[:, :-ch]
+    by = d.reshape(-1).view(np.uint8).reshape(-1, 2)
+    return by[:, 1].tobytes() + by[:, 0].tobytes()
+
+
+def build_proxy(img: np.ndarray, mode: str, full_w: int, full_h: int, size: int) -> bytes:
+    """Preview payload for the browser (format DRK2, gzip-compressed):
+    linear RGB + blur maps as float16, delta + byte-split encoded."""
+    import cv2
+    import zlib
+
+    p = E.resize_long(img, size)
+    m = E.blur_maps(p)
+    h, w = p.shape[:2]
+    qw, qh = max(1, math.ceil(w / 4)), max(1, math.ceil(h / 4))
+    c = cv2.resize(m["c"], (qw, qh), interpolation=cv2.INTER_AREA)
+    b = cv2.resize(m["b"], (qw, qh), interpolation=cv2.INTER_AREA)
+    parts = [_pack_plane(p, 3), _pack_plane(m["t"], 1), _pack_plane(c, 1), _pack_plane(b, 1)]
+    header = {"w": w, "h": h, "qw": qw, "qh": qh, "mode": mode, "fullW": full_w, "fullH": full_h, "enc": "delta-split"}
+    offs, pos = {}, 0
+    for name, part in zip(("rgb", "t", "c", "b"), parts):
+        offs[name] = pos
+        pos += len(part)
+    header["offsets"] = offs
+    hj = json.dumps(header).encode()
+    hj += b" " * ((-len(hj) - 8) % 4)
+    body = b"DRK2" + struct.pack("<I", len(hj)) + hj + b"".join(parts)
+    co = zlib.compressobj(3, zlib.DEFLATED, 31)  # gzip container -> browser decompresses
+    return co.compress(body) + co.flush()
+
+
+def _proxy_cache_path(asset: dict, size: int) -> Path:
+    key = asset.get("checksum") or asset["id"]
+    name = hashlib.sha1(f"{key}:{size}:2".encode()).hexdigest()[:16]
+    return DATA / "proxies" / f"{asset['id']}-{name}.drk"
+
+
+_proxy_locks: dict[str, asyncio.Lock] = {}
+
+
+async def proxy_bytes(asset_id: str, size: int) -> bytes:
+    """Preview payload: disk cache -> photo in memory -> fast preview decode."""
+    if asset_id in _mem:
+        ld = _mem[asset_id]
+        path = _proxy_cache_path(ld.asset, size)
+        if path.exists():
+            os.utime(path)
+            return path.read_bytes()
+        data = await run_in_threadpool(ld.proxy_payload, size)
+        _write_proxy(path, data)
+        return data
+    asset = await immich.asset(asset_id)
+    if asset.get("type") != "IMAGE":
+        raise HTTPException(400, "Nur Fotos können bearbeitet werden")
+    path = _proxy_cache_path(asset, size)
+    async with _proxy_locks.setdefault(f"{asset_id}:{size}", asyncio.Lock()):
+        if path.exists():
+            os.utime(path)
+            return path.read_bytes()
+        raw = await original_bytes(asset)
+        t = time.time()
+
+        def work():
+            dec, fw, fh = E.decode_preview(raw, asset.get("originalFileName", ""), size)
+            return build_proxy(dec.img, dec.mode, fw, fh, size), dec.mode
+
+        data, mode = await run_in_threadpool(work)
+        log.info("preview %s (%s) in %.1fs, %d KB", asset_id, mode, time.time() - t, len(data) // 1024)
+        _write_proxy(path, data)
+        return data
+
+
+def _write_proxy(path: Path, data: bytes):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".part")
+    tmp.write_bytes(data)
+    tmp.replace(path)
+    _trim_dir(DATA / "proxies", PROXY_CACHE_MB)
 
 
 _mem: "OrderedDict[str, Loaded]" = OrderedDict()
@@ -198,9 +263,13 @@ def _orig_path(asset: dict) -> Path:
 
 
 def _trim_disk_cache():
-    files = sorted((DATA / "originals").glob("*"), key=lambda p: p.stat().st_atime)
+    _trim_dir(DATA / "originals", CACHE_MB)
+
+
+def _trim_dir(d: Path, mb: int):
+    files = sorted(d.glob("*"), key=lambda p: p.stat().st_mtime)
     total = sum(p.stat().st_size for p in files)
-    while files and total > CACHE_MB * 1024 * 1024:
+    while files and total > mb * 1024 * 1024:
         p = files.pop(0)
         total -= p.stat().st_size
         p.unlink(missing_ok=True)
@@ -449,9 +518,8 @@ async def asset_info(asset_id: str):
 async def proxy(asset_id: str, size: int = 0):
     # Smaller previews for phones: snap to 256 px steps so the cache stays small.
     size = PROXY_SIZE if size <= 0 else max(512, min(PROXY_SIZE, round(size / 256) * 256))
-    ld = await load(asset_id)
-    data = await run_in_threadpool(ld.proxy_payload, size)
-    return Response(data, media_type="application/octet-stream", headers={"Cache-Control": "no-store"})
+    data = await proxy_bytes(asset_id, size)
+    return Response(data, media_type="application/octet-stream", headers={"Cache-Control": "no-store", "Content-Encoding": "gzip"})
 
 
 _prefetch_tasks: set = set()
@@ -462,8 +530,6 @@ async def prefetch(asset_id: str, size: int = 0):
     """Prepare the next photo in the background (download, decode, preview)
     so that switching to it is quick. Returns immediately."""
     size = PROXY_SIZE if size <= 0 else max(512, min(PROXY_SIZE, round(size / 256) * 256))
-    if asset_id in _mem and size in _mem[asset_id]._proxy:
-        return {"ok": True, "ready": True}
 
     async def work():
         try:
@@ -473,8 +539,7 @@ async def prefetch(asset_id: str, size: int = 0):
                 src = await immich.asset(meta["sourceId"])
                 if not src.get("isTrashed"):
                     target = meta["sourceId"]
-            ld = await load(target)
-            await run_in_threadpool(ld.proxy_payload, size)
+            await proxy_bytes(target, size)
             log.info("prefetched %s", target)
         except Exception as e:  # only a hint, never an error for the user
             log.info("prefetch %s failed: %s", asset_id, e)
