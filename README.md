@@ -30,6 +30,13 @@ Sie greift über die Immich-API auf deine Bibliothek zu. Das **Original bleibt i
   vorgeladen. Am Rechner lädt der Browser die Vorschau komplett vor, am Handy bereitet nur der
   Server sie vor (spart mobile Daten). Einstellbar unter ⚙ Einstellungen.
 
+## Touch-Gesten
+
+Funktionieren immer – am Handy, auf Tablets und auf Touch-Laptops, auch im Desktop-Layout:
+wischen = nächstes/vorheriges Foto (das Foto folgt dem Finger, das nächste gleitet sichtbar herein;
+kurzes Wischen federt zurück), zwei Finger = zoomen, Doppeltippen = 1:1, gedrückt halten = Vorher,
+waagerecht über eine Reglerzeile ziehen = Regler verstellen, in der Bibliothek lange drücken = auswählen.
+
 ## Arbeiten wie in Lightroom: bearbeiten, weiter, später speichern
 
 - **Entwürfe:** Bearbeiten und einfach zum nächsten Foto weiterschalten – die Änderungen bleiben als
@@ -250,7 +257,7 @@ python tests/parity_check.py /tmp/parity                # Vergleich
 
 `tests/mock_immich.py` ist ein kleiner Immich-Ersatz (API v3.4) für End-to-End-Tests
 (`tests/e2e.mjs` am Desktop, `tests/mobile.mjs` mit Handy-Emulation und Touch-Gesten,
-`tests/versions.mjs` für Versionen/Duplikate, `tests/batch.mjs` für Entwürfe/Hintergrund-Speichern/Übertragen).
+`tests/versions.mjs` für Versionen/Duplikate, `tests/batch.mjs` für Entwürfe/Hintergrund-Speichern/Übertragen, `tests/touch.mjs` für Touch-Gesten im Desktop-Layout).
 
 ## Grenzen / Ideen für später
 

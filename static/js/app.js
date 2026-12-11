@@ -84,6 +84,7 @@ const S = {
   presets: [], clipboard: null,
 };
 let R = null; // renderer
+const coarse = matchMedia('(any-pointer: coarse)'); // a touch screen (also in the desktop layout)
 window.__darkroom = S; // for debugging / tests
 
 // ====================================================================== routing
@@ -453,9 +454,11 @@ async function openAsset(id) {
     updateSaveInfo();
     stageMsg(null);
     layout(); draw();
+    endPeek();
     if (note) toast(note);
-    setTimeout(() => { if (S.id === id) prefetchNext(); }, 500);
+    setTimeout(() => { if (S.id === id) { prefetchNext(); preloadPeeks(); } }, 500);
   } catch (e) {
+    endPeek();
     stageMsg('Fehler: ' + e.message);
   }
 }
@@ -806,7 +809,9 @@ stage.addEventListener('pointermove', (e) => {
   if (!gest.moved) {
     if (Math.hypot(dx, dy) < (gest.touch ? 10 : 3)) return;
     gest.moved = true; stopHold();
+    gest.swipe = gest.touch && S.zoom === 'fit' && !S.tool && Math.abs(dx) > Math.abs(dy);
   }
+  if (gest.swipe) { swipeMove(dx); return; }
   if (S.zoom === 'fit') return;
   const vw = viewRect[2] - viewRect[0], vh = viewRect[3] - viewRect[1];
   const cw = parseFloat(canvas.style.width), chh = parseFloat(canvas.style.height);
@@ -825,8 +830,15 @@ function pointerEnd(e) {
   const g = gest;
   gest = null;
   stage.classList.remove('panning');
-  if (!g || ptrs.size) return;
+  if (!g || ptrs.size) { if (g?.swipe) swipeCancel(); return; }
   if (g.hold) { setBefore(false); return; }
+  if (g.swipe) {
+    const dx = e.clientX - g.x, dt = performance.now() - g.t;
+    const dir = dx < 0 ? 1 : -1;
+    const far = Math.abs(dx) > stage.clientWidth * 0.22 || (Math.abs(dx) > 40 && dt < 300);
+    if (e.type === 'pointerup' && far && neighbourItem(dir)) swipeCommit(dir); else swipeCancel();
+    return;
+  }
   if (e.type !== 'pointerup' || !g.touch || S.tool) return;
   const dx = e.clientX - g.x, dy = e.clientY - g.y;
   if (!g.moved) {
@@ -835,9 +847,67 @@ function pointerEnd(e) {
     if (lastTap && now - lastTap.t < 320 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 40) {
       lastTap = null; toggleZoom(e);
     } else lastTap = { t: now, x: e.clientX, y: e.clientY };
-  } else if (S.zoom === 'fit' && Math.abs(dx) > 70 && Math.abs(dx) > 2 * Math.abs(dy) && performance.now() - g.t < 700) {
-    neighbour(dx < 0 ? 1 : -1);
   }
+}
+
+// ---------------------------------------------------------------- swipe: the photo follows the finger,
+// the neighbour slides in (its preview is preloaded; the full photo is prefetched)
+const peek = $('#peek');
+const peekCache = new Map(); // id -> Image (preloaded previews)
+const SWIPE_GAP = 28;
+function peekSrc(id) { return `/api/thumb/${id}?size=preview`; }
+function preloadPeeks() {
+  for (const d of [1, -1]) {
+    const it = neighbourItem(d);
+    if (it && !peekCache.has(it.id)) { const im = new Image(); im.src = peekSrc(it.id); peekCache.set(it.id, im); }
+  }
+  while (peekCache.size > 6) peekCache.delete(peekCache.keys().next().value);
+}
+function setX(el, x, anim) {
+  el.style.transition = anim ? `transform ${anim}ms cubic-bezier(.2,.7,.3,1)` : 'none';
+  el.style.transform = x ? `translate3d(${x}px,0,0)` : '';
+}
+function swipeMove(dx) {
+  const dir = dx < 0 ? 1 : -1;
+  const it = neighbourItem(dir);
+  if (!it) dx *= 0.3; // rubber band at the end of the list
+  $('#tile').classList.add('hidden');
+  setX(canvas, dx);
+  if (it) {
+    if (peek.dataset.id !== it.id) { peek.src = peekSrc(it.id); peek.dataset.id = it.id; }
+    peek.classList.remove('hidden');
+    peek.dataset.dir = dir;
+    setX(peek, dx + dir * (stage.clientWidth + SWIPE_GAP));
+  } else peek.classList.add('hidden');
+}
+function swipeCancel() {
+  setX(canvas, 0, 220);
+  if (!peek.classList.contains('hidden')) {
+    setX(peek, +peek.dataset.dir * (stage.clientWidth + SWIPE_GAP), 220);
+    setTimeout(() => { if (!S.peeking) peek.classList.add('hidden'); }, 230);
+  }
+}
+function swipeCommit(dir) {
+  const w = stage.clientWidth + SWIPE_GAP;
+  S.peeking = true;
+  setX(canvas, -dir * w, 240);
+  setX(peek, 0, 240);
+  stage.classList.add('peeking');
+  setTimeout(() => {
+    canvas.style.visibility = 'hidden';
+    setX(canvas, 0);
+    neighbour(dir);
+  }, 250);
+  setTimeout(() => { if (S.peeking) endPeek(); }, 15000); // safety net
+}
+function endPeek() {
+  if (!S.peeking && peek.classList.contains('hidden')) return;
+  S.peeking = false;
+  canvas.style.visibility = '';
+  setX(canvas, 0);
+  stage.classList.remove('peeking');
+  peek.classList.add('hidden');
+  setX(peek, 0);
 }
 stage.addEventListener('pointerup', pointerEnd);
 stage.addEventListener('pointercancel', pointerEnd);
@@ -846,6 +916,11 @@ stage.addEventListener('dblclick', (e) => {
   toggleZoom(e);
 });
 stage.addEventListener('contextmenu', (e) => { if (S.lastTouch && performance.now() - S.lastTouch < 1500) e.preventDefault(); });
+function neighbourItem(dir) {
+  const items = S.lib.items;
+  const i = items.findIndex((a) => a.id === S.id || a.id === S.openedVia);
+  return i >= 0 ? items[i + dir] || null : null;
+}
 function neighbour(dir) {
   const items = S.lib.items;
   const i = items.findIndex((a) => a.id === S.id || a.id === S.openedVia);
@@ -978,8 +1053,8 @@ function slider(path, label, min, max, step = 1, opts = {}) {
   // vertical drags scroll the sheet; double-tap resets.
   let lastTap = 0;
   row.addEventListener('pointerdown', (e) => {
-    if (!S.mobile || !S.recipe || e.target === val) return;
-    const st = { id: e.pointerId, x: e.clientX, y: e.clientY, v: getPath(S.recipe, path), w: range.getBoundingClientRect().width || row.clientWidth, moved: false };
+    if (!(S.mobile || e.pointerType === 'touch') || !S.recipe || e.target === val || (!S.mobile && e.target === range)) return;
+    const st = { id: e.pointerId, x: e.clientX, y: e.clientY, v: getPath(S.recipe, path), w: S.mobile ? range.getBoundingClientRect().width || row.clientWidth : Math.max(320, row.clientWidth * 1.5), moved: false };
     const move = (ev) => {
       if (ev.pointerId !== st.id) return;
       const dx = ev.clientX - st.x;
@@ -1567,7 +1642,8 @@ function drawCropOverlay() {
   svg.append(el('rect', { x: X, y: Y, width: CW, height: CH, class: 'move', 'data-h': 'move' }));
   svg.append(el('rect', { x: X, y: Y, width: CW, height: CH, class: 'frame', 'pointer-events': 'none' }));
   const hs = [['nw', X, Y], ['n', X + CW / 2, Y], ['ne', X + CW, Y], ['e', X + CW, Y + CH / 2], ['se', X + CW, Y + CH], ['s', X + CW / 2, Y + CH], ['sw', X, Y + CH], ['w', X, Y + CH / 2]];
-  const hit = S.mobile ? 22 : 8, vis = S.mobile ? 7 : 6;
+  const big = S.mobile || coarse.matches;
+  const hit = big ? 22 : 8, vis = big ? 7 : 6;
   for (const [n, hx, hy] of hs) {
     svg.append(el('rect', { x: hx - hit, y: hy - hit, width: 2 * hit, height: 2 * hit, class: 'hit', 'data-h': n, style: `cursor:${n}-resize` }));
     svg.append(el('rect', { x: hx - vis, y: hy - vis, width: 2 * vis, height: 2 * vis, class: 'handle' }));
