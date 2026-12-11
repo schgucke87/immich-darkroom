@@ -10,7 +10,7 @@ from fastapi.responses import Response, JSONResponse
 
 app = FastAPI()
 KEY = os.environ.get("MOCK_KEY", "test-key")
-ASSETS, ALBUMS, STACKS, META = {}, {}, {}, {}
+ASSETS, ALBUMS, STACKS, META, TAGS = {}, {}, {}, {}, {}
 LOG = []
 
 def now(): return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -24,7 +24,7 @@ def add_asset(name, data, created="2023-05-01T10:00:00.000Z", fav=False):
     ASSETS[aid] = {"id": aid, "originalFileName": name, "data": data, "type": "IMAGE",
         "checksum": base64.b64encode(hashlib.sha1(data).digest()).decode(), "fileCreatedAt": created,
         "fileModifiedAt": created, "localDateTime": created, "isFavorite": fav, "isTrashed": False,
-        "stackId": None, "albums": set(), "createdAt": now(),
+        "stackId": None, "albums": set(), "tags": set(), "createdAt": now(),
         "exifInfo": {**CAMS.get(name.rsplit(".", 1)[-1].lower(), {"make": "Test", "model": "Cam"}), "description": "", "fileSizeInByte": len(data), "rating": None,
                      "city": None, "country": None,
                      "dateTimeOriginal": created, "latitude": None, "longitude": None,
@@ -42,7 +42,8 @@ async def auth(request: Request, call_next):
 def dto(a, with_stack=True):
     # like Immich: search results carry no stack information
     st = STACKS.get(a["stackId"]) if a["stackId"] and with_stack else None
-    return {k: v for k, v in a.items() if k not in ("data", "albums", "stackId")} | {
+    return {k: v for k, v in a.items() if k not in ("data", "albums", "stackId", "tags")} | {
+        "tags": [tag_dto(TAGS[t]) for t in sorted(a["tags"])],
         "originalMimeType": "image/jpeg", "width": 100, "height": 100, "ownerId": "u1", "thumbhash": None,
         "stack": {"id": st["id"], "primaryAssetId": st["primaryAssetId"], "assetCount": len(st["assets"])} if st else None}
 
@@ -78,6 +79,8 @@ async def search(req: Request):
     for k in ("make", "model", "lensModel", "city", "country"):
         if k in b: items = [a for a in items if a["exifInfo"].get(k) == b[k]]
     if "rating" in b: items = [a for a in items if a["exifInfo"].get("rating") == b["rating"]]
+    if b.get("tagIds"): items = [a for a in items if set(b["tagIds"]) <= a["tags"]]
+    if b.get("description"): items = [a for a in items if b["description"].lower() in (a["exifInfo"].get("description") or "").lower()]
     if b.get("isNotInAlbum"): items = [a for a in items if not any(a["id"] in al["assets"] for al in ALBUMS.values())]
     items.sort(key=lambda a: a["fileCreatedAt"], reverse=b.get("order") != "asc")
     page, size = b.get("page", 1), b.get("size", 100)
@@ -222,7 +225,42 @@ async def meta_put(aid: str, req: Request):
     for it in (await req.json())["items"]: META[(aid, it["key"])] = it["value"]
     return [{"key": k[1], "value": v, "updatedAt": now()} for k, v in META.items() if k[0] == aid]
 
+def tag_dto(t): return {"id": t["id"], "name": t["value"].rsplit("/", 1)[-1], "value": t["value"], "parentId": t.get("parentId"), "createdAt": now(), "updatedAt": now()}
+
+@app.get("/api/tags")
+def tags(): return [tag_dto(t) for t in TAGS.values()]
+
+@app.put("/api/tags")
+async def tags_upsert(req: Request):
+    out = []
+    for name in (await req.json())["tags"]:
+        parent = None
+        parts = [p for p in name.split("/") if p]
+        for i in range(len(parts)):
+            v = "/".join(parts[:i + 1])
+            t = next((x for x in TAGS.values() if x["value"] == v), None)
+            if not t:
+                tid = str(uuid.uuid4()); t = TAGS[tid] = {"id": tid, "value": v, "parentId": parent}
+            parent = t["id"]
+        out.append(tag_dto(t))
+    return out
+
+@app.put("/api/tags/assets")
+async def tags_bulk(req: Request):
+    b = await req.json(); n = 0
+    for aid in b["assetIds"]:
+        for tid in b["tagIds"]:
+            if tid not in TAGS: raise HTTPException(400, "bad tag")
+            if tid not in get(aid)["tags"]: get(aid)["tags"].add(tid); n += 1
+    return {"count": n}
+
+@app.delete("/api/tags/{tid}/assets")
+async def tag_untag(tid: str, req: Request):
+    ids = (await req.json())["ids"]
+    for i in ids: get(i)["tags"].discard(tid)
+    return [{"id": i, "success": True} for i in ids]
+
 @app.get("/mock/state")
 def state():
     return {"assets": {k: dto(v) | {"albums": [al["albumName"] for al in ALBUMS.values() if k in al["assets"]], "size": len(v["data"])} for k, v in ASSETS.items()},
-            "stacks": STACKS, "meta": {f"{a}:{k}": v for (a, k), v in META.items()}, "log": LOG[-50:]}
+            "stacks": STACKS, "tags": {t["id"]: t["value"] for t in TAGS.values()}, "meta": {f"{a}:{k}": v for (a, k), v in META.items()}, "log": LOG[-50:]}

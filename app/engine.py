@@ -987,6 +987,36 @@ def to_jpeg(y: np.ndarray, quality: int = 95, comment: str | None = None) -> byt
     return buf.getvalue()
 
 
+def watermark(y: np.ndarray, text: str, size: float = 4.0, pos: str = "br", opacity: float = 0.6) -> np.ndarray:
+    """Text watermark (white with a soft shadow). size: % of the short edge,
+    pos: tl/tr/bl/br/c."""
+    from PIL import ImageDraw, ImageFilter, ImageFont
+
+    text = (text or "").strip()[:200]
+    if not text:
+        return y
+    hgt, wid = y.shape[:2]
+    px = max(8, round(min(hgt, wid) * max(0.5, min(20.0, size)) / 100))
+    try:
+        font = ImageFont.load_default(px)
+    except Exception:  # Pillow without FreeType
+        font = ImageFont.load_default()
+    layer = Image.new("L", (wid, hgt), 0)
+    d = ImageDraw.Draw(layer)
+    x0, y0, x1, y1 = d.textbbox((0, 0), text, font=font)
+    tw, th = x1 - x0, y1 - y0
+    m = round(px * 0.8)
+    x = {"l": m, "r": wid - tw - m, "c": (wid - tw) // 2}[pos[1] if len(pos) == 2 else "c"] - x0
+    yy = {"t": m, "b": hgt - th - m, "c": (hgt - th) // 2}[pos[0] if len(pos) == 2 else "c"] - y0
+    d.text((x, yy), text, fill=255, font=font)
+    a = np.asarray(layer, np.float32) / 255.0
+    sh = np.asarray(layer.filter(ImageFilter.GaussianBlur(max(1, px / 12))), np.float32) / 255.0
+    sh = np.roll(np.roll(sh, max(1, px // 20), 0), max(1, px // 20), 1)
+    op = max(0.0, min(1.0, opacity))
+    out = y * (1 - (sh * 0.5 * op)[..., None])
+    return out * (1 - (a * op)[..., None]) + (a * op)[..., None]
+
+
 def to_tiff16(y: np.ndarray) -> bytes:
     arr = (np.clip(y, 0, 1) * 65535.0 + 0.5).astype(np.uint16)
     ok, enc = cv2.imencode(".tif", arr[..., ::-1].copy())

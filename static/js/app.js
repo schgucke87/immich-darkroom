@@ -2,6 +2,7 @@ import { Renderer, parseProxy } from './shader.js';
 import { initTools } from './tools.js';
 import { outToSrc, srcToOut, geoMatrix, applyH } from './geo.js';
 import { initLocal } from './local.js';
+import { initManage, renderKeywords, keywordsDialog, exportDialog, compareView, loadTags, tagName } from './manage.js';
 import {
   defaultRecipe, mergeRecipe, clone, curveLut, wbMult, wbFromNeutral, isDefaultCurve,
   HSL_NAMES, HSL_COLORS,
@@ -394,6 +395,7 @@ function filterSummary() {
   for (const k of ['make', 'model', 'lensModel', 'country']) if (f[k]) out.push(f[k]);
   if (f.from || f.to) out.push(`${f.from ? new Date(f.from).toLocaleDateString('de-DE') : '…'} – ${f.to ? new Date(f.to).toLocaleDateString('de-DE') : '…'}`);
   if (f.notInAlbum) out.push('in keinem Album');
+  if (f.tag) out.push('# ' + (tagName(f.tag) || 'Stichwort'));
   return out;
 }
 function updateFilterUi() {
@@ -441,6 +443,15 @@ function renderFilterPanel() {
     s.addEventListener('change', () => { f[key] = s.value; if (key === 'make') delete f.model; setFilters(f); renderFilterPanel(); });
     return h('label', {}, h('span', {}, label), s);
   };
+  const tagSel = () => {
+    const s = h('select', {}, h('option', { value: '' }, 'Alle'));
+    loadTags().then((list) => {
+      for (const t of list) s.append(h('option', { value: t.id }, t.value));
+      s.value = f.tag || '';
+    });
+    s.addEventListener('change', () => { f.tag = s.value; setFilters(f); });
+    return h('label', {}, h('span', {}, 'Stichwort'), s);
+  };
   const date = (key, label) => {
     const i = h('input', { type: 'date', value: f[key] || '' });
     i.addEventListener('change', () => { f[key] = i.value; setFilters(f); });
@@ -467,6 +478,7 @@ function renderFilterPanel() {
     dyn('model', 'Kamera-Modell', 'camera-model', f.make ? { make: f.make } : {}),
     dyn('lensModel', 'Objektiv', 'camera-lens-model', f.make ? { make: f.make } : {}),
     dyn('country', 'Land', 'country', {}),
+    tagSel(),
     date('from', 'Aufgenommen ab'),
     date('to', 'Aufgenommen bis'),
     h('label', { class: 'check' }, na, h('span', {}, 'In keinem Album')),
@@ -589,6 +601,10 @@ function updateSelBar() {
   $('#sel-save').textContent = drafts ? `${drafts} speichern` : 'Speichern';
   $('#sel-save').title = drafts ? 'Ungespeicherte Änderungen der ausgewählten Fotos in Immich speichern' : 'Keines der ausgewählten Fotos hat ungespeicherte Änderungen';
   $('#sel-sync').disabled = !n;
+  $('#sel-kw').disabled = !n;
+  $('#sel-export').disabled = !n;
+  $('#sel-compare').disabled = n < 2 || n > 4;
+  $('#sel-compare').title = n > 4 ? 'Bis zu 4 Fotos vergleichen' : 'Ausgewählte Fotos nebeneinander vergleichen (C)';
 }
 async function refreshDraftCount() {
   try {
@@ -625,6 +641,14 @@ $('#btn-drafts-save').addEventListener('click', () => {
   jobs.add('all');
 });
 $('#sel-sync').addEventListener('click', () => openSync([...S.sel]));
+$('#sel-compare').addEventListener('click', () => { if (S.sel.size >= 2) compareView([...S.sel]); });
+$('#sel-kw').addEventListener('click', () => { if (S.sel.size) keywordsDialog([...S.sel]); });
+$('#sel-export').addEventListener('click', () => { if (S.sel.size) exportDialog([...S.sel]); });
+initManage({
+  api, h, $, modal, toast, setFlags, items: () => S.lib.items, saveDraft: () => saveDraftNow(),
+  openEdit: (id) => { S.navDir = 1; S.openedVia = null; location.hash = `#/edit/${id}`; },
+});
+if (S.lib.filters?.tag) loadTags().then(updateFilterUi);
 
 // Lightroom-like "Synchronisieren": copy chosen setting groups to many photos
 const SYNC_GROUPS = [
@@ -819,6 +843,7 @@ async function openAsset(id) {
     updateSaveInfo();
     renderLocation();
     renderAlbums();
+    renderKeywords($('#kw-body'), S.id, S.info);
     local.renderMasks(); local.renderSpots();
     loadLens();
     stageMsg(null);
@@ -2410,7 +2435,9 @@ function openSaveMenu() {
   const menu = $('#save-menu');
   menu.innerHTML = '';
   for (const c of saveChoices()) menu.append(h('button', { role: 'menuitem', onclick: () => doSave(c) }, c.label, h('small', {}, c.sub)));
-  menu.append(h('hr'), h('button', { role: 'menuitem', onclick: openSettings }, 'Einstellungen …', h('small', {}, `${settings.format === 'tiff' ? 'TIFF 16 Bit' : `JPEG, Qualität ${settings.quality}`}`)));
+  menu.append(h('hr'), h('button', { role: 'menuitem', onclick: () => { closeSaveMenu(); exportDialog([S.id], { current: true }); } }, 'Exportieren / Herunterladen …',
+    h('small', {}, 'Als Datei auf dieses Gerät (Strg+Umschalt+E)')));
+  menu.append(h('button', { role: 'menuitem', onclick: openSettings }, 'Einstellungen …', h('small', {}, `${settings.format === 'tiff' ? 'TIFF 16 Bit' : `JPEG, Qualität ${settings.quality}`}`)));
   menu.classList.remove('hidden');
   const r = $('#save-split').getBoundingClientRect();
   menu.style.top = `${r.bottom + 6}px`;
@@ -2478,12 +2505,14 @@ document.addEventListener('keydown', (e) => {
     const ids = S.sel.size ? [...S.sel] : S.hoverId ? [S.hoverId] : [];
     const cur = S.lib.items.find((a) => a.id === ids[0]);
     if (ids.length && flagKey(e, ids, cur)) { e.preventDefault(); return; }
+    if ((e.key === 'c' || e.key === 'C') && S.sel.size >= 2 && S.sel.size <= 4) { e.preventDefault(); compareView([...S.sel]); return; }
   }
   if (S.view !== 'develop' || typing) return;
   if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); gotoHistory(S.hIndex + (e.shiftKey ? 1 : -1)); return; }
   if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); gotoHistory(S.hIndex + 1); return; }
   if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); const c = saveChoices(); doSave(e.shiftKey && c.length > 2 ? c[1] : c[0]); return; }
   if (mod && e.shiftKey && e.key.toLowerCase() === 'c') { e.preventDefault(); copySettings(); return; }
+  if (mod && e.shiftKey && e.key.toLowerCase() === 'e') { e.preventDefault(); exportDialog([S.id], { current: true }); return; }
   if (mod && e.shiftKey && e.key.toLowerCase() === 'v') { e.preventDefault(); pasteSettings(); return; }
   if (mod) return;
   if (local.key(e)) { e.preventDefault(); return; }

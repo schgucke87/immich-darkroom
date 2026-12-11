@@ -138,6 +138,18 @@ class Immich:
     async def update_assets(self, ids: list[str], body: dict):
         return await self._req("PUT", "/assets", json={"ids": ids, **body})
 
+    async def tags(self):
+        return await self._req("GET", "/tags")
+
+    async def tags_upsert(self, names: list[str]):
+        return await self._req("PUT", "/tags", json={"tags": names})
+
+    async def tags_assign(self, tag_ids: list[str], asset_ids: list[str]):
+        return await self._req("PUT", "/tags/assets", json={"tagIds": tag_ids, "assetIds": asset_ids})
+
+    async def tag_remove(self, tag_id: str, asset_ids: list[str]):
+        return await self._req("DELETE", f"/tags/{tag_id}/assets", json={"ids": asset_ids})
+
     async def stacks(self):
         return await self._req("GET", "/stacks")
 

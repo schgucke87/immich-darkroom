@@ -441,6 +441,8 @@ def _filters(f: dict) -> tuple[dict, list]:
         native["takenAfter"] = f["from"] + "T00:00:00.000Z" if len(f["from"]) == 10 else f["from"]
     if f.get("to"):
         native["takenBefore"] = f["to"] + "T23:59:59.999Z" if len(f["to"]) == 10 else f["to"]
+    if f.get("tag"):
+        native["tagIds"] = [f["tag"]]
     if f.get("notInAlbum"):
         native["isNotInAlbum"] = True
     if f.get("edited") == "yes":
@@ -627,6 +629,48 @@ async def albums():
     ]
 
 
+# ------------------------------------------------------------------ keywords + description
+def _tag_list(tags) -> list[dict]:
+    return sorted(({"id": t["id"], "value": t.get("value") or t.get("name")} for t in tags or []), key=lambda t: t["value"].lower())
+
+
+@app.get("/api/tags")
+async def tags_list():
+    try:
+        return _tag_list(await immich.tags())
+    except ImmichError as e:
+        log.warning("tags: %s", e)
+        return []
+
+
+def _clean_tag(name) -> str:
+    parts = [p.strip() for p in str(name).replace("\\", "/").split("/")]
+    return "/".join(p for p in parts if p)[:200]
+
+
+@app.post("/api/meta")
+async def set_meta(body: dict = Body(...)):
+    """Keywords (Immich tags) and description for photos and their saved versions.
+    addTags: names ("Urlaub/Italien" makes a hierarchy), removeTags: tag ids."""
+    ids = [i for i in body.get("ids") or [] if isinstance(i, str)]
+    if not ids:
+        raise HTTPException(400, "no photos")
+    if body.get("withVersions", True):
+        ids = await _with_versions(ids)
+    out = {"ids": ids, "added": []}
+    if isinstance(body.get("description"), str):
+        await immich.update_assets(ids, {"description": body["description"][:5000]})
+    names = list(dict.fromkeys(n for n in (_clean_tag(x) for x in body.get("addTags") or []) if n))
+    if names:
+        made = await immich.tags_upsert(names)
+        tids = [t["id"] for t in made]
+        await immich.tags_assign(tids, ids)
+        out["added"] = _tag_list(made)
+    for tid in body.get("removeTags") or []:
+        await immich.tag_remove(str(tid), ids)
+    return out
+
+
 @app.get("/api/thumb/{asset_id}")
 async def thumb(asset_id: str, size: str = "thumbnail"):
     if size not in ("thumbnail", "preview", "fullsize"):
@@ -695,6 +739,8 @@ async def asset_info(asset_id: str):
         "exif": {k: exif.get(k) for k in ("make", "model", "lensModel", "fNumber", "exposureTime", "iso", "focalLength", "dateTimeOriginal",
                                           "latitude", "longitude", "city", "state", "country", "timeZone")},
         "geotag": bool(geotag.dawarich),
+        "description": exif.get("description") or "",
+        "tags": _tag_list(a.get("tags")),
         "versions": [{**v, "name": _vname(v)} for v in versions],
         "saved": cur.get("recipe") if cur else None,
         "editId": cur["editId"] if cur else None,
@@ -1028,7 +1074,8 @@ async def batch_state():
 
 
 # ------------------------------------------------------------------ export
-def _exiftool_copy(src: bytes, src_name: str, dst: bytes, dst_ext: str, w: int, h: int, uid: str) -> bytes:
+def _exiftool_copy(src: bytes, src_name: str, dst: bytes, dst_ext: str, w: int, h: int, uid: str,
+                   extra: list[str] | None = None) -> bytes:
     """Copy EXIF/XMP/GPS from the original into the rendered file."""
     if not shutil.which("exiftool"):
         return dst
@@ -1046,6 +1093,7 @@ def _exiftool_copy(src: bytes, src_name: str, dst: bytes, dst_ext: str, w: int, 
             f"-ExifImageWidth={w}", f"-ExifImageHeight={h}",
             "-Software=Immich Darkroom",
             f"-ImageUniqueID={uid}",
+            *(extra or []),
             str(dp),
         ]
         r = subprocess.run(cmd, capture_output=True, timeout=120)
@@ -1131,12 +1179,18 @@ async def _export(asset_id: str, body: dict, cache: bool = True, draft: dict | N
 
     # albums, favourite, shared links from the original
     await step("copy", immich.copy_asset(asset_id, new_id))
-    if a.get("exifInfo", {}).get("description"):
-        await step("description", immich.update_asset(new_id, {"description": a["exifInfo"]["description"]}))
-    # location set in Immich (e.g. by geotagging) is not in the original file
-    fx = (fresh_a := await step("asset read", immich.asset(asset_id))) and fresh_a.get("exifInfo") or {}
+    # tags, description and location set in Immich are not in the original file
+    cur_a = await step("asset read", immich.asset(asset_id)) or a
+    if tids := [t["id"] for t in cur_a.get("tags") or []]:
+        await step("tags", immich.tags_assign(tids, [new_id]))
+    fx = cur_a.get("exifInfo") or {}
+    upd = {"description": fx["description"]} if fx.get("description") else {}
+    if fx.get("rating") is not None:
+        upd["rating"] = fx["rating"]
     if fx.get("latitude") is not None and fx.get("longitude") is not None:
-        await step("location", immich.update_asset(new_id, {"latitude": fx["latitude"], "longitude": fx["longitude"]}))
+        upd |= {"latitude": fx["latitude"], "longitude": fx["longitude"]}
+    if upd:
+        await step("metadata copy", immich.update_asset(new_id, upd))
 
     # stack: newest stacked version on top, original, other stacked versions and
     # former stack mates below. Versions saved "unstacked" stay separate photos.
@@ -1182,6 +1236,213 @@ async def _export(asset_id: str, body: dict, cache: bool = True, draft: dict | N
         "ok": True, "editId": new_id, "version": n, "versions": [{**v, "name": _vname(v)} for v in versions],
         "width": w, "height": h, "seconds": round(time.time() - t0, 1), "warnings": warnings,
     }
+
+
+# ------------------------------------------------------------------ download (export to files)
+DL_DIR = DATA / "downloads"
+
+
+def _meta_args(a: dict, strip_gps: bool) -> list[str]:
+    """Immich metadata (set in Immich, not in the original file) for exiftool."""
+    x = a.get("exifInfo") or {}
+    out = []
+    if strip_gps:
+        out += ["-gps:all=", "-XMP:GPS*=", "-XMP-exif:GPS*="]
+    elif x.get("latitude") is not None and x.get("longitude") is not None:
+        lat, lon = float(x["latitude"]), float(x["longitude"])
+        out += [f"-GPSLatitude={abs(lat)}", f"-GPSLatitudeRef={'N' if lat >= 0 else 'S'}",
+                f"-GPSLongitude={abs(lon)}", f"-GPSLongitudeRef={'E' if lon >= 0 else 'W'}"]
+    if x.get("description"):
+        d = x["description"].replace("\n", " ")
+        out += [f"-ImageDescription={d}", f"-XMP-dc:Description={d}"]
+    if x.get("rating") is not None and x["rating"] >= 0:
+        out.append(f"-XMP-xmp:Rating={x['rating']}")
+    for t in a.get("tags") or []:
+        v = t.get("value") or t.get("name")
+        out += [f"-XMP-dc:Subject+={v.rsplit('/', 1)[-1]}", f"-XMP-lr:HierarchicalSubject+={v.replace('/', '|')}"]
+    return out
+
+
+class Downloads:
+    """Render photos to files (JPEG/TIFF, size, watermark) and hand them out as
+    one file or a ZIP. One job at a time; files are kept for two hours."""
+
+    def __init__(self):
+        self.jobs: dict[str, dict] = {}
+        self.lock = asyncio.Lock()
+
+    def public(self, j: dict) -> dict:
+        return {k: j[k] for k in ("id", "state", "done", "total", "current", "errors", "name", "size")}
+
+    def start(self, ids: list[str], opts: dict) -> dict:
+        DL_DIR.mkdir(parents=True, exist_ok=True)
+        for f in DL_DIR.iterdir():
+            if time.time() - f.stat().st_mtime > 7200:
+                f.unlink(missing_ok=True)
+        for k in [k for k, j in self.jobs.items() if time.time() - j["t"] > 7200]:
+            del self.jobs[k]
+        jid = uuid.uuid4().hex[:12]
+        j = self.jobs[jid] = {"id": jid, "state": "queued", "done": 0, "total": len(ids), "current": None, "errors": [],
+                              "name": None, "size": 0, "path": None, "t": time.time(), "cancel": False}
+        j["task"] = asyncio.create_task(self.run(j, ids, opts))
+        return self.public(j)
+
+    async def recipe_for(self, aid: str, use_drafts: bool) -> tuple[str, dict | None]:
+        oid = await _original_of(aid)
+        d = read_draft(oid) if use_drafts else None
+        if d and d.get("recipe"):
+            return oid, d["recipe"]
+        meta = await immich.get_metadata(oid, META_KEY) or {}
+        if aid != oid:
+            v = next((v for v in meta.get("versions") or [] if v.get("editId") == aid), None)
+            if v and v.get("recipe"):
+                return oid, v["recipe"]
+        return oid, meta.get("recipe")
+
+    async def one(self, aid: str, opts: dict) -> tuple[str, bytes]:
+        fmt = opts["format"]
+        if fmt == "original":
+            a = await immich.asset(aid)
+            return a.get("originalFileName") or f"{aid}.bin", await original_bytes(a)
+        oid, recipe = await self.recipe_for(aid, opts["drafts"])
+        ld = await load(oid, cache=False)
+        a = await immich.asset(oid)  # fresh: tags, description, location
+        recipe = E.merge_recipe(recipe, ld.mode)
+        uid = uuid.uuid4().hex
+
+        def work():
+            y = E.render_parallel(ld.img, ld.maps, ld.mode, recipe, scale=1.0, lens=ld.lens_profile(recipe))
+            if opts["long"]:
+                y = E.resize_long(y, opts["long"])
+            wm = opts.get("watermark") or {}
+            if wm.get("text"):
+                y = E.watermark(y, wm["text"], float(wm.get("size") or 4), wm.get("pos") or "br", float(wm.get("opacity") or 0.6))
+            h, w = y.shape[:2]
+            if fmt == "tiff":
+                out, ext = E.to_tiff16(y), "tif"
+            else:
+                out, ext = E.to_jpeg(y, opts["quality"]), "jpg"
+            src = _orig_path(a)
+            if src.exists():
+                out = _exiftool_copy(src.read_bytes(), a.get("originalFileName", "x.jpg"), out, ext, w, h, uid,
+                                     extra=_meta_args(a, opts["stripGps"]))
+            return out, ext
+
+        if not _orig_path(a).exists():
+            await original_bytes(a)
+        async with ld.lock:
+            out, ext = await run_in_threadpool(work)
+        stem = (a.get("originalFileName") or "photo").rsplit(".", 1)[0]
+        return f"{stem}{opts['suffix']}.{ext}", out
+
+    async def run(self, j: dict, ids: list[str], opts: dict):
+        import zipfile
+
+        async with self.lock:  # one job at a time (memory)
+            j["state"] = "running"
+            files: list[tuple[str, Path]] = []
+            tmp = DL_DIR / f"{j['id']}.parts"
+            tmp.mkdir(exist_ok=True)
+            used: set[str] = set()
+            try:
+                for aid in ids:
+                    if j["cancel"]:
+                        break
+                    j["current"] = aid
+                    try:
+                        name, data = await self.one(aid, opts)
+                    except Exception as e:
+                        log.warning("download %s failed: %s", aid, e)
+                        j["errors"].append({"id": aid, "error": str(getattr(e, "detail", e))[:200]})
+                        j["done"] += 1
+                        continue
+                    base, ext = name.rsplit(".", 1) if "." in name else (name, "")
+                    k, n = name, 2
+                    while k.lower() in used:
+                        k, n = f"{base}-{n}.{ext}", n + 1
+                    used.add(k.lower())
+                    p = tmp / f"{len(files):05d}"
+                    await run_in_threadpool(p.write_bytes, data)
+                    files.append((k, p))
+                    j["done"] += 1
+                if j["cancel"]:
+                    j["state"] = "cancelled"
+                    return
+                if not files:
+                    j["state"] = "failed"
+                    return
+                if len(files) == 1:
+                    name, p = files[0]
+                    dest = DL_DIR / f"{j['id']}.file"
+                    p.replace(dest)
+                else:
+                    name = f"darkroom-export-{datetime.now().strftime('%Y%m%d-%H%M')}.zip"
+                    dest = DL_DIR / f"{j['id']}.zip"
+
+                    def zipit():
+                        with zipfile.ZipFile(dest, "w", zipfile.ZIP_STORED, allowZip64=True) as z:
+                            for k, p in files:
+                                z.write(p, k)
+                    await run_in_threadpool(zipit)
+                j.update(state="done", name=name, path=str(dest), size=dest.stat().st_size, current=None)
+            except Exception as e:
+                log.exception("download job failed")
+                j["state"] = "failed"
+                j["errors"].append({"id": None, "error": str(e)[:200]})
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+
+
+downloads = Downloads()
+
+
+@app.post("/api/download")
+async def download_start(body: dict = Body(...)):
+    ids = [i for i in body.get("ids") or [] if isinstance(i, str)][:2000]
+    if not ids:
+        raise HTTPException(400, "no photos")
+    fmt = body.get("format") if body.get("format") in ("jpeg", "tiff", "original") else "jpeg"
+    wm = body.get("watermark") or {}
+    opts = {
+        "format": fmt,
+        "quality": max(30, min(100, int(body.get("quality") or 90))),
+        "long": max(0, min(20000, int(body.get("long") or 0))),
+        "watermark": {"text": str(wm.get("text") or "")[:200], "size": wm.get("size"), "pos": wm.get("pos") if wm.get("pos") in ("tl", "tr", "bl", "br", "c") else "br",
+                      "opacity": wm.get("opacity")},
+        "stripGps": bool(body.get("stripGps")),
+        "drafts": bool(body.get("drafts", True)),
+        "suffix": "".join(c for c in str(body.get("suffix") or "") if c.isalnum() or c in "-_ ")[:40],
+    }
+    return downloads.start(ids, opts)
+
+
+def _dl_job(jid: str) -> dict:
+    j = downloads.jobs.get(jid)
+    if not j:
+        raise HTTPException(404, "Export nicht gefunden (abgelaufen?)")
+    return j
+
+
+@app.get("/api/download/{jid}")
+async def download_state(jid: str):
+    return downloads.public(_dl_job(jid))
+
+
+@app.delete("/api/download/{jid}")
+async def download_cancel(jid: str):
+    j = _dl_job(jid)
+    j["cancel"] = True
+    return downloads.public(j)
+
+
+@app.get("/api/download/{jid}/file")
+async def download_file(jid: str):
+    j = _dl_job(jid)
+    if j["state"] != "done" or not j["path"] or not Path(j["path"]).exists():
+        raise HTTPException(409, "Export noch nicht fertig")
+    ext = j["name"].rsplit(".", 1)[-1].lower()
+    mime = {"jpg": "image/jpeg", "tif": "image/tiff", "zip": "application/zip"}.get(ext, "application/octet-stream")
+    return FileResponse(j["path"], media_type=mime, filename=j["name"])
 
 
 # ------------------------------------------------------------------ cleanup
