@@ -2,13 +2,11 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import hashlib
 import json
 import logging
 import math
 import os
-import secrets
 import shutil
 import struct
 import subprocess
@@ -22,12 +20,13 @@ from pathlib import Path
 import numpy as np
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from . import engine as E
+from .auth import Auth, safe_next, slow_fail
 from .immich import Immich, ImmichError, from_env
 
 log = logging.getLogger("darkroom")
@@ -62,23 +61,56 @@ async def _shutdown():
 
 
 # ------------------------------------------------------------------ auth
+auth = Auth(APP_PASSWORD, DATA, float(os.environ.get("SESSION_DAYS", "30")))
+if not auth.enabled:
+    log.warning("APP_PASSWORD ist nicht gesetzt - die App ist ohne Anmeldung erreichbar")
+
+
 @app.middleware("http")
-async def basic_auth(request: Request, call_next):
-    if APP_PASSWORD and request.url.path != "/healthz":
-        hdr = request.headers.get("authorization", "")
-        ok = False
-        if hdr.startswith("Basic "):
-            try:
-                _, pw = base64.b64decode(hdr[6:]).decode().split(":", 1)
-                ok = secrets.compare_digest(pw, APP_PASSWORD)
-            except Exception:
-                ok = False
-        if not ok:
-            return Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="Darkroom"'})
+async def auth_guard(request: Request, call_next):
+    stop = await auth.guard(request)
+    if stop is not None:
+        return stop
     try:
         return await call_next(request)
     except ImmichError as e:
         return JSONResponse({"error": str(e)}, status_code=502 if e.status >= 500 else e.status)
+
+
+@app.get("/login")
+async def login_form(next: str = "/"):
+    if not auth.enabled:
+        return RedirectResponse("/", status_code=303)
+    return auth.login_page(safe_next(next))
+
+
+@app.post("/login")
+async def login(request: Request):
+    if not auth.enabled:
+        return RedirectResponse("/", status_code=303)
+    form = await request.form()
+    nxt = safe_next(str(form.get("next") or "/"))
+    cid = auth.client_id(request)
+    wait = auth.locked(cid)
+    if wait:
+        log.warning("login locked for %s (%ss)", cid, wait)
+        return auth.login_page(nxt, f"Zu viele Fehlversuche. Bitte in {max(1, wait // 60)} Minuten erneut versuchen.", 429)
+    if not auth.check_password(str(form.get("password") or "")):
+        auth.fail(cid)
+        log.warning("failed login from %s", cid)
+        await slow_fail()
+        return auth.login_page(nxt, "Falsches Passwort.", 401)
+    auth.succeed(cid)
+    resp = RedirectResponse(nxt, status_code=303)
+    auth.set_cookie(resp, request, remember=form.get("remember") == "1")
+    return resp
+
+
+@app.post("/api/logout")
+async def logout():
+    resp = JSONResponse({"ok": True})
+    auth.clear_cookie(resp)
+    return resp
 
 
 @app.exception_handler(ImmichError)
@@ -211,9 +243,9 @@ async def status():
         me = await immich.me()
         public = os.environ.get("IMMICH_PUBLIC_URL") or os.environ.get("IMMICH_URL", "")
         public = public.rstrip("/").removesuffix("/api")
-        return {"ok": True, "immich": v, "user": {"name": me.get("name")}, "publicUrl": public}
+        return {"ok": True, "immich": v, "user": {"name": me.get("name")}, "publicUrl": public, "auth": auth.enabled}
     except Exception as e:
-        return {"ok": False, "error": str(e)}
+        return {"ok": False, "error": str(e), "auth": auth.enabled}
 
 
 def _slim(a: dict) -> dict:

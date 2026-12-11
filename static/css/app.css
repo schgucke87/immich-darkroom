@@ -27,7 +27,7 @@ button.primary:hover { background: var(--accent2); }
 button.small { padding: 2px 8px; font-size: 12px; }
 button.active, .tool-btn.active { background: #3a3326; border-color: var(--accent); color: var(--accent2); }
 button:disabled { opacity: .4; cursor: default; }
-input[type=search], input[type=text], input[type=number], select {
+input[type=search], input[type=text], input[type=number], input[type=password], select {
   font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 5px 8px;
 }
 .hidden { display: none !important; }

@@ -21,10 +21,23 @@ const h = (tag, attrs = {}, ...kids) => {
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 
+function toLogin() {
+  location.href = '/login?next=' + encodeURIComponent(location.pathname + location.hash);
+}
+/** fetch() that sends the user to the login page when the session expired */
+async function authFetch(path, opts) {
+  const r = await fetch(path, opts);
+  if (r.status === 401) {
+    const j = await r.clone().json().catch(() => ({}));
+    if (j.login) { toLogin(); throw new Error('Nicht angemeldet'); }
+  }
+  return r;
+}
+
 async function api(path, opts = {}) {
   const o = { ...opts, headers: { ...(opts.headers || {}) } };
   if (o.json !== undefined) { o.body = JSON.stringify(o.json); o.headers['content-type'] = 'application/json'; delete o.json; }
-  const r = await fetch(path, o);
+  const r = await authFetch(path, o);
   if (!r.ok) {
     let msg = r.statusText;
     try { const j = await r.json(); msg = j.error || j.detail || msg; } catch { /* ignore */ }
@@ -100,6 +113,7 @@ async function checkStatus() {
   try {
     const s = await api('/api/status');
     S.status = s;
+    $('#btn-logout').classList.toggle('hidden', !s.auth);
     c.className = 'conn ' + (s.ok ? 'ok' : 'err');
     c.title = s.ok ? `Immich ${s.immich.major}.${s.immich.minor}.${s.immich.patch} · ${s.user.name}` : `Keine Verbindung: ${s.error}`;
     if (!s.ok) toast('Keine Verbindung zu Immich: ' + s.error, { error: true, ms: 8000 });
@@ -193,7 +207,7 @@ async function openAsset(id) {
       h('span', {}, [ex.focalLength ? `${Math.round(ex.focalLength)} mm` : '', ex.fNumber ? `f/${ex.fNumber}` : '', ex.exposureTime ? `${ex.exposureTime}s` : '', ex.iso ? `ISO ${ex.iso}` : ''].filter(Boolean).join(' · ')),
     );
     stageMsg(`<span class="spinner"></span>${info.asset.raw ? 'RAW wird entwickelt…' : 'Bild wird geladen…'}`);
-    const r = await fetch(`/api/proxy/${id}`);
+    const r = await authFetch(`/api/proxy/${id}`);
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
     const buf = await r.arrayBuffer();
     if (ctx !== S.openToken) return;
@@ -370,7 +384,7 @@ const tileSoon = debounce(async () => {
   const region = [clamp(x0 - mx, 0, 1), clamp(y0 - my_, 0, 1), clamp(x1 + mx, 0, 1), clamp(y1 + my_, 0, 1)];
   $('#zoom-label').innerHTML = `${Math.round(S.curZ * 100)} % <span class="spinner" style="width:10px;height:10px"></span>`;
   try {
-    const r = await fetch(`/api/tile/${S.id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ recipe: S.recipe, region, scale: want.scale }) });
+    const r = await authFetch(`/api/tile/${S.id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ recipe: S.recipe, region, scale: want.scale }) });
     if (!r.ok) throw new Error(r.statusText);
     const got = JSON.parse(r.headers.get('X-Region'));
     const blob = await r.blob();
@@ -1197,6 +1211,10 @@ function saveDialog() {
   ].filter(Boolean));
 }
 $('#btn-save').addEventListener('click', saveDialog);
+$('#btn-logout').addEventListener('click', async () => {
+  await fetch('/api/logout', { method: 'POST' }).catch(() => {});
+  location.href = '/login';
+});
 
 // ====================================================================== keyboard
 document.addEventListener('keydown', (e) => {

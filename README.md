@@ -55,12 +55,26 @@ Danach: *Docker → Add Container → Template: immich-darkroom*.
 | `IMMICH_URL` | Wie der Container Immich erreicht, z. B. `http://192.168.1.10:2283` |
 | `IMMICH_API_KEY` | API-Schlüssel aus Schritt 2 |
 | `IMMICH_PUBLIC_URL` | optional, für „In Immich öffnen“-Links |
-| `APP_PASSWORD` | optional, Passwort für die Oberfläche (Basic Auth, Benutzername egal). **Empfohlen**, denn wer die App erreicht, kann mit deinem API-Key arbeiten. |
+| `APP_PASSWORD` | Passwort für die Anmeldeseite. **Dringend empfohlen**, denn wer die App erreicht, kann mit deinem API-Key arbeiten. Ohne Passwort ist die App offen. |
+| `SESSION_DAYS` | wie lange „Angemeldet bleiben“ gilt (Standard 30 Tage) |
 | `PROXY_SIZE` | lange Kante der Live-Vorschau (Standard 2048) |
 | `CACHE_MB` | Platz für zwischengespeicherte Originale in `/data` |
 | `MEM_IMAGES` | Anzahl entwickelter Bilder im RAM (je ca. 0,5–1 GB) |
 
 Alternativ mit Docker Compose: siehe `docker-compose.yml`.
+
+## Anmeldung und Zugriff übers Internet
+
+Ist `APP_PASSWORD` gesetzt, zeigt die App eine Anmeldeseite. Die Anmeldung wird in einem
+signierten Cookie gespeichert: mit „Angemeldet bleiben“ für `SESSION_DAYS` Tage, sonst bis
+zum Schließen des Browsers (höchstens 12 Stunden). „Abmelden“ steht oben rechts.
+
+- Das Cookie ist `HttpOnly` und `SameSite=Lax`. Hinter einem HTTPS-Proxy, der
+  `X-Forwarded-Proto: https` setzt (Nginx Proxy Manager, SWAG, Traefik), ist es außerdem `Secure`.
+- Nach 5 Fehlversuchen von derselben Adresse (bzw. 30 insgesamt) ist die Anmeldung 15 Minuten gesperrt.
+- Ein neues `APP_PASSWORD` meldet alle Geräte ab. Der Signaturschlüssel liegt in `/data/session.key`.
+- Übers Internet **nur mit HTTPS** freigeben. Noch sicherer: VPN (Tailscale/WireGuard) oder eine
+  zusätzliche Anmeldung am Proxy (Authelia/Authentik mit Zwei-Faktor).
 
 ## Tastenkürzel
 
