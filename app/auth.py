@@ -159,13 +159,13 @@ class Auth:
         body = f"""<!doctype html><html lang="de"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#090c12">
-<link rel="icon" href="/static/icons/logo.svg" type="image/svg+xml">
+<link rel="icon" href="/static/icons/logo.svg?v=2" type="image/svg+xml">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="apple-mobile-web-app-title" content="Darkroom">
 <link rel="manifest" href="/manifest.webmanifest">
-<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png?v=2">
 <title>Anmelden · Darkroom</title>
 <link rel="stylesheet" href="/static/css/app.css">
 <style>
