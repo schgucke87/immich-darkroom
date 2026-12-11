@@ -82,7 +82,7 @@ const S = {
   history: [], hIndex: -1,
   zoom: 'fit', center: [0.5, 0.5],
   tool: null, before: false, status: null,
-  presets: [], clipboard: null,
+  presets: [], clipboard: null, clip: 0, hoverId: null,
 };
 let R = null; // renderer
 const coarse = matchMedia('(any-pointer: coarse)'); // a touch screen (also in the desktop layout)
@@ -191,7 +191,11 @@ function cell(a) {
     h('div', { class: 'tags' }, a.raw ? h('span', { class: 'tag raw' }, 'RAW') : null, a.stack ? h('span', { class: 'tag' }, `▤ ${a.stack}`) : null,
       a.draft ? h('span', { class: 'tag draft', title: 'Ungespeicherte Änderungen (Entwurf)' }, '✎ Entwurf') : null,
       gpsTag(a.gps)),
-    a.favorite ? h('span', { class: 'fav' }, '★') : null);
+    a.favorite ? h('span', { class: 'fav', title: 'Favorit' }, '♥') : null,
+    ratingTag(a.rating));
+  if (a.rating === -1) c.classList.add('rejected');
+  c.addEventListener('mouseenter', () => { S.hoverId = a.id; });
+  c.addEventListener('mouseleave', () => { if (S.hoverId === a.id) S.hoverId = null; });
   c.addEventListener('click', (e) => {
     if (S.selecting || e.ctrlKey || e.metaKey || e.shiftKey) { pickCell(a.id, e.shiftKey); return; }
     S.navDir = 1; S.openedVia = null; location.hash = `#/edit/${a.id}`;
@@ -199,6 +203,70 @@ function cell(a) {
   // long press (touch) or right click starts selecting, like Lightroom mobile
   c.addEventListener('contextmenu', (e) => { e.preventDefault(); if (!S.sel.has(a.id)) pickCell(a.id, false); });
   return c;
+}
+
+// ---------------------------------------------------------------- stars / pick / reject (stored in Immich)
+function ratingTag(r) {
+  if (r === -1) return h('span', { class: 'stars rej', title: 'Abgelehnt' }, '✕');
+  if (r > 0) return h('span', { class: 'stars', title: `${r} ${r === 1 ? 'Stern' : 'Sterne'}` }, '★'.repeat(r));
+  return null;
+}
+function refreshCell(a) {
+  const c = $(`#grid .cell[data-id="${a.id}"]`);
+  if (!c) return;
+  c.querySelector('.stars')?.remove(); c.querySelector('.fav')?.remove();
+  const t = ratingTag(a.rating); if (t) c.append(t);
+  if (a.favorite) c.append(h('span', { class: 'fav', title: 'Favorit' }, '♥'));
+  c.classList.toggle('rejected', a.rating === -1);
+}
+const flagLabel = (p) => p.favorite !== undefined ? (p.favorite ? '♥ Favorit' : 'kein Favorit')
+  : p.rating === -1 ? '✕ Abgelehnt' : p.rating ? '★'.repeat(p.rating) : 'ohne Bewertung';
+/** patch = { rating } (1-5, -1 rejected, null) or { favorite } */
+async function setFlags(ids, patch) {
+  if (!ids.length) return;
+  try {
+    await api('/api/flags', { method: 'POST', json: { ids, ...patch } });
+  } catch (e) { toast('Bewertung fehlgeschlagen: ' + e.message, { error: true }); return; }
+  const set = new Set(ids);
+  for (const a of S.lib.items) if (set.has(a.id)) { Object.assign(a, patch); refreshCell(a); }
+  if (S.info && set.has(S.id)) { Object.assign(S.info.asset, patch); renderRating(); }
+  toast(ids.length > 1 ? `${flagLabel(patch)} · ${ids.length} Fotos` : flagLabel(patch), { ms: 1200 });
+}
+/** keys shared by library and develop: 0-5 stars, P favourite, X reject, U clear */
+function flagKey(e, ids, cur) {
+  const k = e.key.toLowerCase();
+  if (/^[0-5]$/.test(k)) setFlags(ids, { rating: +k || null });
+  else if (k === 'p') setFlags(ids, { favorite: !cur?.favorite });
+  else if (k === 'x') setFlags(ids, { rating: cur?.rating === -1 ? null : -1 });
+  else if (k === 'u') { setFlags(ids, { rating: null }); if (cur?.favorite) setFlags(ids, { favorite: false }); }
+  else return false;
+  return true;
+}
+function renderRating() {
+  const el = $('#rating');
+  const a = S.info?.asset;
+  el.innerHTML = '';
+  if (!a) return;
+  for (let i = 1; i <= 5; i++) {
+    el.append(h('button', { class: 'star' + (a.rating >= i ? ' on' : ''), title: `${i} ${i === 1 ? 'Stern' : 'Sterne'} (${i})`,
+      onclick: () => setFlags([S.id], { rating: a.rating === i ? null : i }) }, '★'));
+  }
+  el.append(
+    h('button', { class: 'flag fav' + (a.favorite ? ' on' : ''), title: 'Favorit (P)', onclick: () => setFlags([S.id], { favorite: !a.favorite }) }, '♥'),
+    h('button', { class: 'flag rej' + (a.rating === -1 ? ' on' : ''), title: 'Ablehnen (X)', onclick: () => setFlags([S.id], { rating: a.rating === -1 ? null : -1 }) }, '✕'));
+}
+function rateMenu(ids) {
+  const box = h('div', { class: 'rate-menu' },
+    h('h3', {}, `${ids.length} ${ids.length === 1 ? 'Foto' : 'Fotos'} bewerten`),
+    h('div', { class: 'row gap wrap' }, ...[1, 2, 3, 4, 5].map((n) => h('button', { onclick: () => { modal(null); setFlags(ids, { rating: n }); } }, '★'.repeat(n)))),
+    h('div', { class: 'row gap wrap' },
+      h('button', { onclick: () => { modal(null); setFlags(ids, { favorite: true }); } }, '♥ Favorit'),
+      h('button', { onclick: () => { modal(null); setFlags(ids, { favorite: false }); } }, 'Kein Favorit'),
+      h('button', { onclick: () => { modal(null); setFlags(ids, { rating: -1 }); } }, '✕ Ablehnen'),
+      h('button', { onclick: () => { modal(null); setFlags(ids, { rating: null }); } }, 'Bewertung entfernen')),
+    h('div', { class: 'hint' }, 'Tastatur: 1–5 Sterne · 0 keine · P Favorit · X ablehnen · U zurücksetzen'),
+    h('div', { class: 'btnrow' }, h('span', { style: 'flex:1' }), h('button', { onclick: () => modal(null) }, 'Schließen')));
+  modal([box]);
 }
 
 const PIN = '<svg viewBox="0 0 24 24"><path d="M12 22s7-6.2 7-12a7 7 0 10-14 0c0 5.8 7 12 7 12z"/><circle cx="12" cy="10" r="2.5"/></svg>';
@@ -310,11 +378,12 @@ async function setLocation(lat, lon, btn) {
 const FILTER_LABELS = {
   gps: { yes: 'mit Standort', no: 'ohne Standort' }, kind: { raw: 'RAW', other: 'kein RAW' },
   edited: { yes: 'bearbeitet', no: 'unbearbeitet' },
+  flag: { pick: '♥ Favoriten', rejected: '✕ abgelehnt', notrejected: 'ohne abgelehnte' },
 };
 function activeFilters() { return Object.values(S.lib.filters).filter((v) => v !== '' && v != null && v !== false).length; }
 function filterSummary() {
   const f = S.lib.filters, out = [];
-  for (const k of ['gps', 'kind', 'edited']) if (f[k]) out.push(FILTER_LABELS[k][f[k]]);
+  for (const k of ['gps', 'kind', 'edited', 'flag']) if (f[k]) out.push(FILTER_LABELS[k][f[k]]);
   if (f.rating) out.push(f.rating === '5' ? '★★★★★' : `ab ${'★'.repeat(+f.rating)}`);
   if (f.unrated) out.push('unbewertet');
   for (const k of ['make', 'model', 'lensModel', 'country']) if (f[k]) out.push(f[k]);
@@ -388,6 +457,7 @@ function renderFilterPanel() {
     sel('kind', 'Dateityp', [['', 'Alle'], ['raw', 'Nur RAW'], ['other', 'Kein RAW (JPEG, HEIC …)']]),
     sel('edited', 'Darkroom', [['', 'Alle'], ['yes', 'Mit Darkroom bearbeitet'], ['no', 'Noch nicht bearbeitet']]),
     h('label', {}, h('span', {}, 'Bewertung'), rating),
+    sel('flag', 'Markierung', [['', 'Alle'], ['notrejected', 'Ohne abgelehnte'], ['pick', '♥ Nur Favoriten'], ['rejected', '✕ Nur abgelehnte']]),
     dyn('make', 'Kamera-Hersteller', 'camera-make', {}),
     dyn('model', 'Kamera-Modell', 'camera-model', f.make ? { make: f.make } : {}),
     dyn('lensModel', 'Objektiv', 'camera-lens-model', f.make ? { make: f.make } : {}),
@@ -397,6 +467,7 @@ function renderFilterPanel() {
     h('label', { class: 'check' }, na, h('span', {}, 'In keinem Album')),
     h('div', { class: 'fp-actions' }, reset));
 }
+$('#sel-rate').addEventListener('click', () => rateMenu([...S.sel]));
 $('#btn-filter').addEventListener('click', () => {
   const p = $('#filter-panel');
   const open = p.classList.toggle('hidden') === false;
@@ -698,6 +769,7 @@ async function openAsset(id) {
     if (ctx !== S.openToken) return;
     S.info = info;
     $('#file-name').textContent = info.asset.name;
+    renderRating();
     const ex = info.exif || {};
     $('#exif').innerHTML = '';
     $('#exif').append(
@@ -904,7 +976,7 @@ function draw() {
     rafPending = false;
     if (!S.px || S.view !== 'develop') return;
     const rec = S.before ? { ...defaultRecipe(S.mode), geometry: S.recipe.geometry } : S.recipe;
-    R.render(rec, S.mode, { view: viewRect, geometry: displayGeo(), bg: S.tool === 'crop' ? [0.06, 0.06, 0.06] : [0, 0, 0] });
+    R.render(rec, S.mode, { view: viewRect, geometry: displayGeo(), bg: S.tool === 'crop' ? [0.06, 0.06, 0.06] : [0, 0, 0], clip: S.clip });
     histogramSoon();
     positionTile();
     tileSoon();
@@ -947,11 +1019,29 @@ function drawHistogram() {
   // clipping indicators
   const tot = data.length / 4;
   const clipHi = (hr[N - 1] + hg[N - 1] + hb[N - 1]) / tot, clipLo = (hr[0] + hg[0] + hb[0]) / tot;
-  g.fillStyle = clipLo > 0.003 ? '#4aa3ff' : '#333'; g.fillRect(4, 4, 10, 10);
-  g.fillStyle = clipHi > 0.003 ? '#ff5050' : '#333'; g.fillRect(W - 14, 4, 10, 10);
+  // like Lightroom: triangles in the corners, lit when something clips, click shows it in the photo
+  const tri = (x0, dir, lit, on, col) => {
+    g.beginPath(); g.moveTo(x0, 4); g.lineTo(x0 + dir * 22, 4); g.lineTo(x0, 26); g.closePath();
+    g.fillStyle = lit ? col : '#3a3f48'; g.fill();
+    if (on) { g.lineWidth = 3; g.strokeStyle = '#fff'; g.stroke(); }
+  };
+  tri(4, 1, clipLo > 0.003, S.clip & 2, '#4aa3ff');
+  tri(W - 4, -1, clipHi > 0.003, S.clip & 1, '#ff5050');
   S.histLum = { r: hr, g: hg, b: hb, max };
   if (curveUI) curveUI.draw();
 }
+
+/** clipping overlay: bit 1 highlights (red), bit 2 shadows (blue) */
+function toggleClip(bits) {
+  S.clip = (S.clip & bits) === bits ? S.clip & ~bits : S.clip | bits;
+  $('#btn-clip')?.classList.toggle('active', !!S.clip);
+  draw(); drawHistogram();
+}
+$('#btn-clip').addEventListener('click', () => toggleClip(3));
+$('#histogram').addEventListener('click', (e) => {
+  const r = e.currentTarget.getBoundingClientRect(), x = (e.clientX - r.left) / r.width;
+  if (x < 0.15) toggleClip(2); else if (x > 0.85) toggleClip(1);
+});
 
 // ---------------------------------------------------------------- 100% tiles from the server
 let tileReq = 0;
@@ -2241,6 +2331,11 @@ document.addEventListener('keydown', (e) => {
     if (S.tool === 'crop') { cancelCrop(); return; }
     if (S.tool) { setTool(null); return; }
   }
+  if (S.view === 'library' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey && $('#modal').classList.contains('hidden')) {
+    const ids = S.sel.size ? [...S.sel] : S.hoverId ? [S.hoverId] : [];
+    const cur = S.lib.items.find((a) => a.id === ids[0]);
+    if (ids.length && flagKey(e, ids, cur)) { e.preventDefault(); return; }
+  }
   if (S.view !== 'develop' || typing) return;
   if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); gotoHistory(S.hIndex + (e.shiftKey ? 1 : -1)); return; }
   if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); gotoHistory(S.hIndex + 1); return; }
@@ -2248,6 +2343,8 @@ document.addEventListener('keydown', (e) => {
   if (mod && e.shiftKey && e.key.toLowerCase() === 'c') { e.preventDefault(); copySettings(); return; }
   if (mod && e.shiftKey && e.key.toLowerCase() === 'v') { e.preventDefault(); pasteSettings(); return; }
   if (mod) return;
+  if (!e.altKey && S.info && flagKey(e, [S.id], S.info.asset)) return;
+  if (e.key === 'j' || e.key === 'J') { toggleClip(3); return; }
   if (e.key === '\\') { S.before = !S.before; updateToolButtons(); draw(); }
   else if (e.key === 'r' || e.key === 'R') setTool(S.tool === 'crop' ? null : 'crop');
   else if (e.key === 'Enter' && S.tool === 'crop') setTool(null);

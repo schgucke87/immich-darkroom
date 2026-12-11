@@ -383,6 +383,7 @@ def _slim(a: dict) -> dict:
         "name": a.get("originalFileName"),
         "mime": a.get("originalMimeType"),
         "favorite": a.get("isFavorite"),
+        "rating": (a.get("exifInfo") or {}).get("rating"),
         "w": a.get("width"),
         "h": a.get("height"),
         "date": a.get("localDateTime") or a.get("fileCreatedAt"),
@@ -416,7 +417,14 @@ def _filters(f: dict) -> tuple[dict, list]:
             native.pop("rating")
             post.append(lambda a, n=n: ((a.get("exifInfo") or {}).get("rating") or 0) >= n)
     elif f.get("unrated"):
-        post.append(lambda a: not (a.get("exifInfo") or {}).get("rating"))
+        post.append(lambda a: (a.get("exifInfo") or {}).get("rating") in (None, 0))
+    flag = f.get("flag")
+    if flag == "pick":
+        native["isFavorite"] = True
+    elif flag == "rejected":
+        post.append(lambda a: (a.get("exifInfo") or {}).get("rating") == -1)
+    elif flag == "notrejected":
+        post.append(lambda a: (a.get("exifInfo") or {}).get("rating") != -1)
     for k in ("make", "model", "lensModel", "country", "city"):
         if f.get(k):
             native[k] = f[k]
@@ -533,6 +541,31 @@ async def _with_versions(ids: list[str]) -> list[str]:
         if meta.get("versions"):
             out += [v["editId"] for v in await _live_versions(meta)]
     return list(dict.fromkeys(out))
+
+
+@app.post("/api/flags")
+async def set_flags(body: dict = Body(...)):
+    """Stars (1-5, None), rejected (-1) and favourite ("pick") - stored in Immich,
+    for the photo and its saved Darkroom versions."""
+    ids = [i for i in body.get("ids") or [] if isinstance(i, str)]
+    if not ids:
+        raise HTTPException(400, "Keine Fotos")
+    upd = {}
+    if "rating" in body:
+        r = body["rating"]
+        r = None if r in (None, 0, "") else int(r)
+        if r is not None and not (r == -1 or 1 <= r <= 5):
+            raise HTTPException(400, "Bewertung ungültig")
+        upd["rating"] = r
+    if "favorite" in body:
+        upd["isFavorite"] = bool(body["favorite"])
+    if not upd:
+        raise HTTPException(400, "Nichts zu ändern")
+    if body.get("withVersions", True):
+        ids = await _with_versions(ids)
+    await immich.update_assets(ids, upd)
+    return {"ok": True, "count": len(ids), **({"rating": upd["rating"]} if "rating" in upd else {}),
+            **({"favorite": upd["isFavorite"]} if "isFavorite" in upd else {})}
 
 
 @app.get("/api/asset-albums/{asset_id}")

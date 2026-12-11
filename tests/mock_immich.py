@@ -163,8 +163,19 @@ async def update(aid: str, req: Request):
     b = await req.json(); a = get(aid)
     if "description" in b: a["exifInfo"]["description"] = b["description"]
     if "isFavorite" in b: a["isFavorite"] = b["isFavorite"]
+    if "rating" in b: a["exifInfo"]["rating"] = b["rating"]
     if "latitude" in b: a["exifInfo"]["latitude"], a["exifInfo"]["longitude"] = b["latitude"], b["longitude"]
     return dto(a)
+
+@app.put("/api/assets")
+async def bulk_update(req: Request):
+    b = await req.json()
+    for i in b["ids"]:
+        a = get(i)
+        if "isFavorite" in b: a["isFavorite"] = b["isFavorite"]
+        if "rating" in b: a["exifInfo"]["rating"] = b["rating"]
+        if "description" in b: a["exifInfo"]["description"] = b["description"]
+    return Response(status_code=204)
 
 @app.post("/api/stacks")
 async def stack(req: Request):

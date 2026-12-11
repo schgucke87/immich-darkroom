@@ -135,6 +135,9 @@ class Immich:
     async def update_asset(self, asset_id: str, body: dict):
         return await self._req("PUT", f"/assets/{asset_id}", json=body)
 
+    async def update_assets(self, ids: list[str], body: dict):
+        return await self._req("PUT", "/assets", json={"ids": ids, **body})
+
     async def stacks(self):
         return await self._req("GET", "/stacks")
 

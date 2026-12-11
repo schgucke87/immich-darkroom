@@ -431,3 +431,23 @@ body.mobile .geo-row.head { display: none; }
 body.mobile .filter-panel { grid-template-columns: 1fr 1fr; }
 body.mobile #filter-sum { display: none; }
 input[type=date] { color-scheme: dark; background: var(--bg); color: inherit; border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; }
+
+/* ---- stars / pick / reject */
+.cell .stars { position: absolute; right: 6px; bottom: 5px; color: #ffd257; font-size: 12px; letter-spacing: -1px; text-shadow: 0 0 3px #000; }
+.cell .stars.rej { color: #ff6b6b; font-weight: 700; font-size: 14px; }
+.cell .fav { color: #ff6b8a; }
+.cell.rejected img { opacity: .35; filter: grayscale(.6); }
+.rating { display: inline-flex; align-items: center; gap: 0; margin-right: 6px; }
+.rating button { background: none; border: 0; padding: 2px 3px; min-width: 0; color: #5a606b; font-size: 16px; line-height: 1; cursor: pointer; box-shadow: none; }
+.rating button:hover { color: #c9ced6; }
+.rating .star.on { color: #ffd257; }
+.rating .flag { margin-left: 4px; font-size: 15px; }
+.rating .flag.fav.on { color: #ff6b8a; }
+.rating .flag.rej.on { color: #ff6b6b; }
+body.mobile .rating button { font-size: 15px; padding: 2px 2px; }
+.rate-menu h3 { margin: 0 0 10px; font-size: 15px; }
+.rate-menu .row { margin-bottom: 10px; }
+#histogram { cursor: pointer; }
+.tools > button, .tool-btn { white-space: nowrap; }
+.file-name { max-width: 16vw; }
+@media (max-width: 1250px) { body:not(.mobile) .file-name { display: none; } }

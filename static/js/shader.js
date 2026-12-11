@@ -32,6 +32,7 @@ uniform vec3 uGrad[4];
 uniform float uGradP, uGradK;
 uniform float uVigAmt, uVigMid, uVigFeather;
 uniform float uGrainAmt, uGrainCell, uAspect;
+uniform int uClip;       // 1 highlights, 2 shadows
 
 out vec4 outColor;
 
@@ -212,7 +213,10 @@ void main(){
     float wgt = 0.3 + 0.7*4.0*yl*(1.0 - yl);
     y += (n - 0.5)*uGrainAmt*0.25*wgt;
   }
-  outColor = vec4(clamp(y, 0.0, 1.0), 1.0);
+  y = clamp(y, 0.0, 1.0);
+  if ((uClip & 1) != 0 && max(y.r, max(y.g, y.b)) >= 0.998) y = vec3(1.0, 0.1, 0.1);
+  else if ((uClip & 2) != 0 && max(y.r, max(y.g, y.b)) <= 0.004) y = vec3(0.15, 0.4, 1.0);
+  outColor = vec4(y, 1.0);
 }`;
 
 function compile(gl, type, src) {
@@ -403,6 +407,7 @@ export class Renderer {
     gl.uniform1f(U.uGrainAmt, r.grain.amount / 100);
     gl.uniform1f(U.uGrainCell, 0.0005 + 0.0025 * r.grain.size / 100);
     gl.uniform1f(U.uAspect, ow / oh);
+    gl.uniform1i(U.uClip, opts.clip || 0);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 
