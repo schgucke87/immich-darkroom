@@ -180,7 +180,8 @@ async function loadGrid(reset) {
 function cell(a) {
   const c = h('div', { class: 'cell' + (a.id === S.id ? ' selected' : ''), title: a.name, 'data-id': a.id },
     h('img', { src: `/api/thumb/${a.id}`, loading: 'lazy', alt: '' }),
-    h('div', { class: 'tags' }, a.raw ? h('span', { class: 'tag raw' }, 'RAW') : null, a.stack ? h('span', { class: 'tag' }, `▤ ${a.stack}`) : null),
+    h('div', { class: 'tags' }, a.raw ? h('span', { class: 'tag raw' }, 'RAW') : null, a.stack ? h('span', { class: 'tag' }, `▤ ${a.stack}`) : null,
+      a.draft ? h('span', { class: 'tag draft', title: 'Ungespeicherte Änderungen (Entwurf)' }, '✎ Entwurf') : null),
     a.favorite ? h('span', { class: 'fav' }, '★') : null);
   c.addEventListener('click', () => { S.navDir = 1; S.openedVia = null; location.hash = `#/edit/${a.id}`; });
   return c;
@@ -661,7 +662,7 @@ $('#btn-fit').addEventListener('click', () => setZoom('fit'));
 $('#btn-100').addEventListener('click', () => setZoom(1 / (window.devicePixelRatio || 1)));
 
 // ====================================================================== recipe changes / history
-function onChange() { draw(); }
+function onChange() { draw(); updateAutoButtons(); }
 function rememberCrop() {
   if (S.recipe) { angleWatcher.baseCrop = S.recipe.geometry.crop.slice(); angleWatcher.baseFor = S.id; }
 }
@@ -700,6 +701,7 @@ function renderHistory() {
   });
   $('#btn-undo').disabled = S.hIndex <= 0;
   $('#btn-redo').disabled = S.hIndex >= S.history.length - 1;
+  updateAutoButtons();
 }
 $('#btn-undo').addEventListener('click', () => gotoHistory(S.hIndex - 1));
 $('#btn-redo').addEventListener('click', () => gotoHistory(S.hIndex + 1));
@@ -849,7 +851,7 @@ function buildPanels() {
     wbRow,
     M(slider('temp', 'Temperatur', -100, 100, 1, { track: 'linear-gradient(90deg,#3d6fe0,#bbb,#e6b63a)', hardMin: -200, hardMax: 200 }), 'color'),
     M(slider('tint', 'Tönung', -100, 100, 1, { track: 'linear-gradient(90deg,#3fbf50,#bbb,#d64fb0)', hardMin: -200, hardMax: 200 }), 'color'),
-    h('div', { class: 'sub', 'data-m': 'light' }, 'Tonwert', h('button', { class: 'small', onclick: autoTone, title: 'Automatische Tonwerte' }, 'Auto')),
+    h('div', { class: 'sub', 'data-m': 'light' }, 'Tonwert', h('button', { class: 'small auto-btn', onclick: () => { if (autoTone() === 'undone') toast('Automatik zurückgenommen.', { ms: 1500 }); }, title: 'Automatische Tonwerte' }, 'Auto')),
     ...['exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks'].map((k, i) => M(slider(k, ['Belichtung', 'Kontrast', 'Lichter', 'Tiefen', 'Weiß', 'Schwarz'][i], k === 'exposure' ? -5 : -100, k === 'exposure' ? 5 : 100, k === 'exposure' ? 0.01 : 1), 'light')),
     h('div', { class: 'sub', 'data-m': 'effects' }, 'Präsenz'),
     M(slider('texture', 'Struktur', -100, 100), 'effects'),
@@ -1141,8 +1143,20 @@ function findValue(rec, key, end, ok, steps = 7) {
   }
   return b;
 }
+const AUTO_KEYS = ['exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks', 'dehaze', 'vibrance'];
+const autoSnap = (r) => JSON.stringify(AUTO_KEYS.map((k) => r[k]));
 function autoTone() {
   if (!S.px) return;
+  // second click (nothing changed since): take the automatic back, like Lightroom
+  const a = S.autoUndo;
+  if (a && a.id === S.id && a.target === S.target && autoSnap(S.recipe) === a.after) {
+    AUTO_KEYS.forEach((k) => { S.recipe[k] = a.before[k]; });
+    S.autoUndo = null;
+    refreshControls(); draw(); commit('Auto zurückgenommen');
+    updateAutoButtons();
+    return 'undone';
+  }
+  const before = Object.fromEntries(AUTO_KEYS.map((k) => [k, S.recipe[k]]));
   const t0 = performance.now();
   const rec = clone(S.recipe);
   Object.assign(rec, { exposure: 0, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0, dehaze: 0, vibrance: 0 });
@@ -1155,7 +1169,7 @@ function autoTone() {
   const ratio = base.q(0.98) / (base.q(0.5) + 0.01);
   const night = base.key < 0.08 && ratio > 3;
   const lowKey = !night && ratio > 3.5;
-  const target = night ? 0.13 : lowKey ? 0.27 : 0.35;
+  const target = night ? 0.15 : lowKey ? 0.32 : 0.42;
   const maxShadows = night ? 15 : lowKey ? 45 : 70;
   const expoFor = (tgt) => {
     let a = -2.5, b = night ? 1.5 : 3;
@@ -1197,6 +1211,18 @@ function autoTone() {
   });
   refreshControls(); draw(); commit('Auto-Tonwert');
   S.autoMs = Math.round(performance.now() - t0);
+  S.autoUndo = { id: S.id, target: S.target, before, after: autoSnap(S.recipe) };
+  updateAutoButtons();
+  return 'applied';
+}
+/** "Auto" looks pressed while the automatic result is active (click again = undo) */
+function updateAutoButtons() {
+  const a = S.autoUndo;
+  const on = !!(a && S.recipe && a.id === S.id && a.target === S.target && autoSnap(S.recipe) === a.after);
+  document.querySelectorAll('.auto-btn, #m-bar [data-act=auto]').forEach((b) => {
+    b.classList.toggle('on', on);
+    b.title = on ? 'Automatik zurücknehmen' : 'Automatische Tonwerte';
+  });
 }
 
 // ---------------------------------------------------------------- crop / rotate
@@ -1653,7 +1679,7 @@ function setCat(cat) {
   $$('#develop > .side').forEach((x) => { x.scrollTop = 0; });
 }
 $$('#m-bar [data-cat]').forEach((b) => b.addEventListener('click', () => setCat(b.dataset.cat)));
-$('#m-bar [data-act=auto]').addEventListener('click', () => { if (S.recipe) { autoTone(); toast('Automatische Tonwerte angewendet.', { ms: 1500 }); } });
+$('#m-bar [data-act=auto]').addEventListener('click', () => { if (S.recipe) toast(autoTone() === 'undone' ? 'Automatik zurückgenommen.' : 'Automatische Tonwerte angewendet.', { ms: 1500 }); });
 $('#m-back').addEventListener('click', () => { location.hash = '#/'; });
 
 // ====================================================================== install as app

@@ -18,10 +18,14 @@ Sie greift über die Immich-API auf deine Bibliothek zu. Das **Original bleibt i
 - **Effekte:** Vignette, Körnung
 - **Zuschneiden & Ausrichten:** freies und festes Seitenverhältnis, Gerade-Ausrichten mit automatischer Begrenzung, 90°-Drehen, Spiegeln
 - Vorher/Nachher, Verlauf mit Rückgängig/Wiederholen, Vorgaben (eigene speichern), Einstellungen kopieren/einfügen, Histogramm mit Clipping-Anzeige
-- Automatische Entwürfe: Ungespeicherte Änderungen bleiben erhalten, auch nach einem Neustart.
+- Automatische Entwürfe: Ungespeicherte Änderungen bleiben pro Foto erhalten, auch nach einem
+  Neustart, und werden beim nächsten Öffnen wiederhergestellt. „Speichern“ speichert immer nur das
+  gerade geöffnete Foto. Fotos mit Entwurf sind in der Übersicht mit „✎ Entwurf“ markiert.
 - **Auto-Tonwert** misst das Bild (Helligkeit, Lichter-/Tiefen-Clipping, Kontrastumfang, Dunst,
   Farbigkeit) an einer kleinen Vorschau und stellt die Regler gezielt ein. Nacht- und
   Low-Key-Aufnahmen werden erkannt und bleiben dunkel, statt flau aufgehellt zu werden.
+  Ein zweiter Klick auf „Auto“ nimmt die Automatik wieder zurück (wie in Lightroom); solange das
+  Auto-Ergebnis aktiv ist, ist der Knopf hervorgehoben.
 - **Schnelles Durchblättern:** Das nächste Foto (in Blätterrichtung) wird schon im Hintergrund
   vorgeladen. Am Rechner lädt der Browser die Vorschau komplett vor, am Handy bereitet nur der
   Server sie vor (spart mobile Daten). Einstellbar unter ⚙ Einstellungen.

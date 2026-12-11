@@ -337,6 +337,8 @@ async def search(body: dict = Body(...)):
         res = await immich.search_metadata({**base, "order": "desc"})
     assets = res["assets"]
     smap = await stack_map(force=page == 1)
+    drafts = {f.stem for f in (DATA / "drafts").glob("*.json")}
+    draft_stacks = {smap[d][0] for d in drafts if d in smap}
     items = []
     for a in assets["items"]:
         primary, count = smap.get(a["id"], (None, 0))
@@ -345,6 +347,8 @@ async def search(body: dict = Body(...)):
         it = _slim(a)
         if primary:
             it["stack"] = count
+        if a["id"] in drafts or a["id"] in draft_stacks:
+            it["draft"] = True  # unsaved changes waiting in Darkroom
         items.append(it)
     return {"items": items, "nextPage": assets.get("nextPage")}
 

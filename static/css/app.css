@@ -88,6 +88,8 @@ main { height: calc(100% - 44px); }
 .cell .tags { position: absolute; left: 6px; bottom: 6px; display: flex; gap: 4px; }
 .cell .tag { font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 3px; background: rgba(0,0,0,.65); color: #ddd; }
 .cell .tag.raw { color: var(--accent2); }
+.cell .tag.draft { color: #ffd27a; }
+button.auto-btn.on, #m-bar [data-act=auto].on { background: var(--sel); color: #fff; border-color: var(--accent); }
 .cell .fav { position: absolute; right: 6px; top: 4px; color: var(--accent2); text-shadow: 0 0 3px #000; }
 .cell.selected { outline: 2px solid var(--accent); }
 .grid-more { height: 60px; display: flex; align-items: center; justify-content: center; color: var(--muted); }
