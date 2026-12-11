@@ -58,6 +58,18 @@ class Immich:
         params = {"assetId": asset_id} if asset_id else None
         return await self._req("GET", "/albums", params=params)
 
+    async def suggestions(self, params: dict):
+        return await self._req("GET", "/search/suggestions", params=params)
+
+    async def album_add(self, album_id: str, ids: list[str]):
+        return await self._req("PUT", f"/albums/{album_id}/assets", json={"ids": ids})
+
+    async def album_remove(self, album_id: str, ids: list[str]):
+        return await self._req("DELETE", f"/albums/{album_id}/assets", json={"ids": ids})
+
+    async def album_create(self, name: str, ids: list[str]):
+        return await self._req("POST", "/albums", json={"albumName": name, "assetIds": ids})
+
     async def search_metadata(self, body: dict):
         return await self._req("POST", "/search/metadata", json=body)
 

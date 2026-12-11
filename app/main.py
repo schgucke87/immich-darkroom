@@ -394,6 +394,69 @@ def _slim(a: dict) -> dict:
     }
 
 
+def _filters(f: dict) -> tuple[dict, list]:
+    """Library filters -> Immich search fields + checks done here (Immich has
+    no field for them)."""
+    native, post = {}, []
+    gps = f.get("gps")
+    if gps == "no":
+        native["city"] = None  # narrows the search; exact check below
+        post.append(lambda a: not _has_gps(a))
+    elif gps == "yes":
+        post.append(_has_gps)
+    kind = f.get("kind")
+    if kind == "raw":
+        post.append(lambda a: E.is_raw_name(a.get("originalFileName") or ""))
+    elif kind == "other":
+        post.append(lambda a: not E.is_raw_name(a.get("originalFileName") or ""))
+    if f.get("rating"):
+        n = int(f["rating"])
+        native["rating"] = 5 if n == 5 else None
+        if n < 5:
+            native.pop("rating")
+            post.append(lambda a, n=n: ((a.get("exifInfo") or {}).get("rating") or 0) >= n)
+    elif f.get("unrated"):
+        post.append(lambda a: not (a.get("exifInfo") or {}).get("rating"))
+    for k in ("make", "model", "lensModel", "country", "city"):
+        if f.get(k):
+            native[k] = f[k]
+    if f.get("from"):
+        native["takenAfter"] = f["from"] + "T00:00:00.000Z" if len(f["from"]) == 10 else f["from"]
+    if f.get("to"):
+        native["takenBefore"] = f["to"] + "T23:59:59.999Z" if len(f["to"]) == 10 else f["to"]
+    if f.get("notInAlbum"):
+        native["isNotInAlbum"] = True
+    if f.get("edited") == "yes":
+        post.append(lambda a: a["id"] in _edited_cache["ids"])
+    elif f.get("edited") == "no":
+        post.append(lambda a: a["id"] not in _edited_cache["ids"])
+    return native, post
+
+
+def _has_gps(a: dict) -> bool:
+    e = a.get("exifInfo") or {}
+    return e.get("latitude") is not None and e.get("longitude") is not None
+
+
+_edited_cache = {"t": 0.0, "ids": set()}
+
+
+async def _edited_ids() -> set:
+    """Photos edited with Darkroom (originals and their versions)."""
+    if time.time() - _edited_cache["t"] > 120:
+        ids = set()
+        try:
+            data = cleanup.result if cleanup.result and time.time() - cleanup.result.get("scannedAt", 0) < 600 else await cleanup.scan()
+            for it in data.get("items", []):
+                ids.add(it["original"]["id"])
+                ids.add(it["edit"]["id"])
+                ids.update(it.get("editIds") or [])
+        except Exception as e:
+            log.warning("edited scan failed: %s", e)
+        _edited_cache.update(t=time.time(), ids=ids)
+    return _edited_cache["ids"]
+
+
 @app.post("/api/search")
 async def search(body: dict = Body(...)):
     page = int(body.get("page") or 1)
@@ -401,37 +464,115 @@ async def search(body: dict = Body(...)):
     q = (body.get("query") or "").strip()
     if body.get("drafts"):
         return await _draft_items()
-    base = {"page": page, "size": size, "type": "IMAGE", "withExif": True}
+    native, post = _filters(body.get("filters") or {})
+    if (body.get("filters") or {}).get("edited"):
+        await _edited_ids()
+    base = {"size": size, "type": "IMAGE", "withExif": True, **native}
     if body.get("albumId"):
         base["albumIds"] = [body["albumId"]]
     if body.get("favorites"):
         base["isFavorite"] = True
-    res = None
-    if q:
-        try:
-            res = await immich.search_smart({**base, "query": q})
-        except ImmichError:
-            res = None  # smart search unavailable (no ML) -> filename search
-        if res is None or not res["assets"]["items"]:
-            res = await immich.search_metadata({**base, "originalFileName": q, "order": "desc"})
-    else:
-        res = await immich.search_metadata({**base, "order": "desc"})
-    assets = res["assets"]
     smap = await stack_map(force=page == 1)
     drafts = {f.stem for f in (DATA / "drafts").glob("*.json")}
     draft_stacks = {smap[d][0] for d in drafts if d in smap}
-    items = []
-    for a in assets["items"]:
-        primary, count = smap.get(a["id"], (None, 0))
-        if primary and primary != a["id"]:
-            continue  # shown as part of its stack (like the Immich timeline)
-        it = _slim(a)
-        if primary:
-            it["stack"] = count
-        if a["id"] in drafts or a["id"] in draft_stacks:
-            it["draft"] = True  # unsaved changes waiting in Darkroom
-        items.append(it)
-    return {"items": items, "nextPage": assets.get("nextPage")}
+    items, next_page = [], page
+    # filters checked here can thin out a page: read on until it is reasonably full
+    for _ in range(12 if post else 1):
+        res = None
+        b = {**base, "page": next_page}
+        if q:
+            try:
+                res = await immich.search_smart({**b, "query": q})
+            except ImmichError:
+                res = None  # smart search unavailable (no ML) -> filename search
+            if res is None or (next_page == 1 and not res["assets"]["items"]):
+                res = await immich.search_metadata({**b, "originalFileName": q, "order": "desc"})
+        else:
+            res = await immich.search_metadata({**b, "order": "desc"})
+        assets = res["assets"]
+        for a in assets["items"]:
+            primary, count = smap.get(a["id"], (None, 0))
+            if primary and primary != a["id"]:
+                continue  # shown as part of its stack (like the Immich timeline)
+            if any(not ok(a) for ok in post):
+                continue
+            it = _slim(a)
+            if primary:
+                it["stack"] = count
+            if a["id"] in drafts or a["id"] in draft_stacks:
+                it["draft"] = True  # unsaved changes waiting in Darkroom
+            items.append(it)
+        nxt = assets.get("nextPage")
+        next_page = int(nxt) if nxt else None
+        if not next_page or len(items) >= size // 2:
+            break
+    return {"items": items, "nextPage": next_page}
+
+
+@app.get("/api/suggestions")
+async def suggestions(type: str, make: str = "", model: str = "", country: str = ""):
+    if type not in ("country", "state", "city", "camera-make", "camera-model", "camera-lens-model"):
+        raise HTTPException(400, "bad type")
+    params = {"type": type}
+    for k, v in (("make", make), ("model", model), ("country", country)):
+        if v:
+            params[k] = v
+    try:
+        res = await immich.suggestions(params)
+    except ImmichError:
+        return []
+    return sorted({x for x in res if x}, key=str.lower)
+
+
+async def _with_versions(ids: list[str]) -> list[str]:
+    """Originals plus their saved Darkroom versions."""
+    out = []
+    for i in ids:
+        out.append(i)
+        meta = await immich.get_metadata(i, META_KEY) or {}
+        if meta.get("versions"):
+            out += [v["editId"] for v in await _live_versions(meta)]
+    return list(dict.fromkeys(out))
+
+
+@app.get("/api/asset-albums/{asset_id}")
+async def asset_albums(asset_id: str):
+    al = await immich.albums(asset_id)
+    return [{"id": a["id"], "name": a.get("albumName")} for a in al]
+
+
+@app.post("/api/albums/add")
+async def albums_add(body: dict = Body(...)):
+    ids = [str(i) for i in body.get("ids") or []]
+    if not ids:
+        raise HTTPException(400, "Keine Fotos ausgewählt")
+    for i in ids:
+        _draft_path(i)  # validates the id
+    if body.get("withVersions"):
+        ids = await _with_versions(ids)
+    name = (body.get("albumName") or "").strip()
+    if name:
+        al = await immich.album_create(name, ids)
+        return {"ok": True, "albumId": al["id"], "albumName": name, "count": len(ids), "created": True}
+    album_id = str(body.get("albumId") or "")
+    if not album_id:
+        raise HTTPException(400, "Kein Album gewählt")
+    res = await immich.album_add(album_id, ids)
+    added = sum(1 for r in res if r.get("success")) if isinstance(res, list) else len(ids)
+    dup = sum(1 for r in res if r.get("error") == "duplicate") if isinstance(res, list) else 0
+    return {"ok": True, "albumId": album_id, "count": added, "already": dup}
+
+
+@app.post("/api/albums/remove")
+async def albums_remove(body: dict = Body(...)):
+    ids = [str(i) for i in body.get("ids") or []]
+    album_id = str(body.get("albumId") or "")
+    if not ids or not album_id:
+        raise HTTPException(400, "Album oder Fotos fehlen")
+    if body.get("withVersions"):
+        ids = await _with_versions(ids)
+    await immich.album_remove(album_id, ids)
+    return {"ok": True}
 
 
 @app.get("/api/albums")
@@ -943,6 +1084,7 @@ async def _export(asset_id: str, body: dict, cache: bool = True, draft: dict | N
     )
     if draft is None or read_draft(asset_id) == draft:
         _draft_path(asset_id).unlink(missing_ok=True)
+    _edited_cache["ids"].update({asset_id, new_id})  # "bearbeitet" filter, without a new scan
     return {
         "ok": True, "editId": new_id, "version": n, "versions": [{**v, "name": _vname(v)} for v in versions],
         "width": w, "height": h, "seconds": round(time.time() - t0, 1), "warnings": warnings,

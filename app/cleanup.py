@@ -99,6 +99,7 @@ class Cleanup:
                     "original": _slim(orig),
                     "edit": _slim(edit),
                     "editCount": len(edits[sid]),
+                    "editIds": [e["id"] for _, e in edits[sid]],
                     "savedAt": saved_at,
                 })
             items.sort(key=lambda x: x["original"]["date"] or "", reverse=True)

@@ -30,6 +30,18 @@ Sie greift über die Immich-API auf deine Bibliothek zu. Das **Original bleibt i
   vorgeladen. Am Rechner lädt der Browser die Vorschau komplett vor, am Handy bereitet nur der
   Server sie vor (spart mobile Daten). Einstellbar unter ⚙ Einstellungen.
 
+## Filter und Alben
+
+- **Filter** (Bibliothek, Knopf „Filter“): Standort (mit/ohne), Dateityp (RAW/kein RAW),
+  mit Darkroom bearbeitet / noch nicht bearbeitet, Bewertung (ab ★ … ★★★★★, unbewertet),
+  Kamera-Hersteller, Kamera-Modell, Objektiv, Land (Auswahllisten kommen aus Immich),
+  Aufnahmezeitraum, „In keinem Album“. Filter lassen sich mit Suche, Favoriten und Alben
+  kombinieren; aktive Filter stehen oben mit „zurücksetzen“.
+- **Zu Album hinzufügen:** Fotos auswählen → „Zu Album…“ → Album wählen oder neuen Namen
+  eingeben (legt das Album an).
+- **Beim Bearbeiten:** Der Bereich **Alben** zeigt, in welchen Alben das Foto ist; „×“ entfernt
+  es, „+ Zu Album hinzufügen…“ fügt Original und alle Versionen hinzu.
+
 ## Schnelles Laden
 
 - **Sofort ein Bild:** Beim Öffnen erscheint sofort Immichs fertige Vorschau, bis die bearbeitbare

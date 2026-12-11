@@ -67,13 +67,19 @@
     <div class="grid-wrap" id="grid-wrap">
       <div class="lib-bar">
         <button id="btn-drafts-save" class="small hidden" title="Alle Fotos mit ungespeicherten Änderungen im Hintergrund in Immich speichern"></button>
+        <span id="filter-sum" class="muted small-text"></span>
         <span class="grow"></span>
+        <button id="btn-filter" class="small" title="Filter">
+          <svg viewBox="0 0 24 24"><path d="M3 5h18l-7 8v6l-4 2v-8z"/></svg> Filter <span id="filter-count" class="badge-n hidden"></span>
+        </button>
         <button id="btn-select" class="small" title="Mehrere Fotos auswählen (auch Strg-/Umschalt-Klick)">Auswählen</button>
       </div>
+      <div id="filter-panel" class="filter-panel hidden"></div>
       <div id="sel-bar" class="sel-bar hidden">
         <span id="sel-count"></span>
         <span class="grow"></span>
         <button id="sel-all" class="small">Alle</button>
+        <button id="sel-album" class="small" title="Ausgewählte Fotos zu einem Album hinzufügen">Zu Album…</button>
         <button id="sel-sync" class="small" title="Einstellungen auf die ausgewählten Fotos übertragen (Synchronisieren)">Einstellungen übertragen…</button>
         <button id="sel-save" class="small primary">Speichern</button>
         <button id="sel-cancel" class="small">Abbrechen</button>
@@ -104,6 +110,10 @@
       <details open class="panel" id="loc-panel">
         <summary>Standort</summary>
         <div class="panel-body" id="loc-body"></div>
+      </details>
+      <details open class="panel" id="album-panel">
+        <summary>Alben</summary>
+        <div class="panel-body" id="album-body"></div>
       </details>
       <details open class="panel">
         <summary>Vorgaben</summary>

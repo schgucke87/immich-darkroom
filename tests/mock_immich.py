@@ -15,13 +15,16 @@ LOG = []
 
 def now(): return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
+CAMS = {"jpg": {"make": "Google", "model": "Pixel 10 Pro"}, "cr2": {"make": "Canon", "model": "EOS 5D"}, "nef": {"make": "Nikon", "model": "Z 6"}}
+
 def add_asset(name, data, created="2023-05-01T10:00:00.000Z", fav=False):
     aid = str(uuid.uuid4())
     ASSETS[aid] = {"id": aid, "originalFileName": name, "data": data, "type": "IMAGE",
         "checksum": base64.b64encode(hashlib.sha1(data).digest()).decode(), "fileCreatedAt": created,
         "fileModifiedAt": created, "localDateTime": created, "isFavorite": fav, "isTrashed": False,
         "stackId": None, "albums": set(), "createdAt": now(),
-        "exifInfo": {"make": "Test", "model": "Cam", "description": "", "fileSizeInByte": len(data),
+        "exifInfo": {**CAMS.get(name.rsplit(".", 1)[-1].lower(), {"make": "Test", "model": "Cam"}), "description": "", "fileSizeInByte": len(data), "rating": None,
+                     "city": None, "country": None,
                      "dateTimeOriginal": created, "latitude": None, "longitude": None,
                      # like Immich: phones write a time zone, many cameras do not
                      "timeZone": "Europe/Berlin" if name.lower().endswith(".jpg") else None}}
@@ -70,10 +73,44 @@ async def search(req: Request):
     if b.get("takenAfter"): items = [a for a in items if a["fileCreatedAt"] >= b["takenAfter"][:19]]
     if b.get("takenBefore"): items = [a for a in items if a["fileCreatedAt"] <= b["takenBefore"][:19] + "Z"]
     if b.get("createdAfter"): items = [a for a in items if a["createdAt"] >= b["createdAfter"][:19]]
+    for k in ("make", "model", "lensModel", "city", "country"):
+        if k in b: items = [a for a in items if a["exifInfo"].get(k) == b[k]]
+    if "rating" in b: items = [a for a in items if a["exifInfo"].get("rating") == b["rating"]]
+    if b.get("isNotInAlbum"): items = [a for a in items if not any(a["id"] in al["assets"] for al in ALBUMS.values())]
     items.sort(key=lambda a: a["fileCreatedAt"], reverse=b.get("order") != "asc")
     page, size = b.get("page", 1), b.get("size", 100)
     chunk = items[(page - 1) * size: page * size]
     return {"albums": {"items": [], "count": 0, "total": 0, "facets": []}, "assets": {"items": [dto(a, with_stack=False) for a in chunk], "count": len(chunk), "total": len(items), "facets": [], "nextPage": str(page + 1) if page * size < len(items) else None, "nextCursor": None}}
+
+@app.get("/api/search/suggestions")
+def suggestions(type: str, make: str = None, model: str = None, country: str = None):
+    key = {"camera-make": "make", "camera-model": "model", "camera-lens-model": "lensModel", "country": "country", "city": "city", "state": "state"}[type]
+    vals = {a["exifInfo"].get(key) for a in ASSETS.values() if not a["isTrashed"] and (not make or a["exifInfo"].get("make") == make)}
+    return sorted(v for v in vals if v)
+
+@app.put("/api/albums/{alid}/assets")
+async def album_add(alid: str, req: Request):
+    b = await req.json()
+    al = next(x for x in ALBUMS.values() if x["id"] == alid)
+    out = []
+    for i in b["ids"]:
+        out.append({"id": i, "success": i not in al["assets"], **({} if i not in al["assets"] else {"error": "duplicate"})})
+        al["assets"].add(i)
+    return out
+
+@app.delete("/api/albums/{alid}/assets")
+async def album_remove(alid: str, req: Request):
+    b = await req.json()
+    al = next(x for x in ALBUMS.values() if x["id"] == alid)
+    for i in b["ids"]: al["assets"].discard(i)
+    return [{"id": i, "success": True} for i in b["ids"]]
+
+@app.post("/api/albums")
+async def album_create(req: Request):
+    b = await req.json()
+    aid = str(uuid.uuid4())
+    ALBUMS[aid] = {"id": aid, "albumName": b["albumName"], "assets": set(b.get("assetIds") or [])}
+    return {"id": aid, "albumName": b["albumName"], "assetCount": len(ALBUMS[aid]["assets"])}
 
 @app.get("/api/albums")
 def albums(assetId: str | None = None):

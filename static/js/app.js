@@ -75,7 +75,8 @@ const H2F = (() => {
 // ====================================================================== state
 const S = {
   view: 'library',
-  lib: { items: [], page: 1, next: null, loading: false, query: '', albumId: null, fav: false, drafts: false },
+  lib: { items: [], page: 1, next: null, loading: false, query: '', albumId: null, fav: false, drafts: false,
+    filters: JSON.parse(sessionStorage.getItem('darkroom-filters') || '{}') },
   sel: new Set(), selecting: false, lastPick: null,
   id: null, info: null, mode: 'raw', recipe: null, px: null,
   history: [], hIndex: -1,
@@ -166,14 +167,14 @@ async function loadGrid(reset) {
   L.loading = true;
   $('#grid-more').innerHTML = '<span class="spinner"></span>';
   try {
-    const res = await api('/api/search', { method: 'POST', json: { page: L.page, size: 120, query: L.query, albumId: L.albumId, favorites: L.fav, drafts: L.drafts } });
+    const res = await api('/api/search', { method: 'POST', json: { page: L.page, size: 120, query: L.query, albumId: L.albumId, favorites: L.fav, drafts: L.drafts, filters: L.filters } });
     const start = L.items.length;
     L.items.push(...res.items);
     L.next = res.nextPage;
     L.page += 1;
     const grid = $('#grid');
     res.items.forEach((a, i) => grid.append(cell(a, start + i)));
-    $('#grid-more').textContent = L.items.length ? (L.next ? '' : `${L.items.length} Fotos`) : L.drafts ? 'Keine ungespeicherten Entwürfe' : 'Keine Fotos gefunden';
+    $('#grid-more').textContent = L.items.length ? (L.next ? '' : `${L.items.length} ${L.items.length === 1 ? 'Foto' : 'Fotos'}`) : L.drafts ? 'Keine ungespeicherten Entwürfe' : activeFilters() ? 'Keine Fotos für diese Filter' : 'Keine Fotos gefunden';
     updateSelBar();
   } catch (e) {
     $('#grid-more').textContent = 'Fehler: ' + e.message;
@@ -303,6 +304,180 @@ async function setLocation(lat, lon, btn) {
     toast('Standort speichern fehlgeschlagen: ' + e.message, { error: true });
     if (btn) { btn.disabled = false; btn.textContent = 'Standort übernehmen'; }
   }
+}
+
+// ---------------------------------------------------------------- library: filters
+const FILTER_LABELS = {
+  gps: { yes: 'mit Standort', no: 'ohne Standort' }, kind: { raw: 'RAW', other: 'kein RAW' },
+  edited: { yes: 'bearbeitet', no: 'unbearbeitet' },
+};
+function activeFilters() { return Object.values(S.lib.filters).filter((v) => v !== '' && v != null && v !== false).length; }
+function filterSummary() {
+  const f = S.lib.filters, out = [];
+  for (const k of ['gps', 'kind', 'edited']) if (f[k]) out.push(FILTER_LABELS[k][f[k]]);
+  if (f.rating) out.push(f.rating === '5' ? '★★★★★' : `ab ${'★'.repeat(+f.rating)}`);
+  if (f.unrated) out.push('unbewertet');
+  for (const k of ['make', 'model', 'lensModel', 'country']) if (f[k]) out.push(f[k]);
+  if (f.from || f.to) out.push(`${f.from ? new Date(f.from).toLocaleDateString('de-DE') : '…'} – ${f.to ? new Date(f.to).toLocaleDateString('de-DE') : '…'}`);
+  if (f.notInAlbum) out.push('in keinem Album');
+  return out;
+}
+function updateFilterUi() {
+  const n = activeFilters();
+  $('#filter-count').textContent = String(n);
+  $('#filter-count').classList.toggle('hidden', !n);
+  $('#btn-filter').classList.toggle('active', !!n);
+  const sum = $('#filter-sum');
+  sum.innerHTML = '';
+  if (n) {
+    const clear = h('a', { href: '#', class: 'clear' }, 'zurücksetzen');
+    clear.addEventListener('click', (e) => { e.preventDefault(); setFilters({}); renderFilterPanel(); });
+    sum.append(filterSummary().join(' · '), ' · ', clear);
+  }
+}
+function setFilters(f) {
+  S.lib.filters = Object.fromEntries(Object.entries(f).filter(([, v]) => v !== '' && v != null && v !== false));
+  sessionStorage.setItem('darkroom-filters', JSON.stringify(S.lib.filters));
+  updateFilterUi();
+  loadGrid(true);
+}
+const suggestCache = new Map();
+async function suggest(type, params = {}) {
+  const key = type + JSON.stringify(params);
+  if (!suggestCache.has(key)) suggestCache.set(key, api(`/api/suggestions?${new URLSearchParams({ type, ...params })}`).catch(() => []));
+  return suggestCache.get(key);
+}
+function renderFilterPanel() {
+  const panel = $('#filter-panel');
+  const f = { ...S.lib.filters };
+  panel.innerHTML = '';
+  const sel = (key, label, opts) => {
+    const s = h('select', {}, ...opts.map(([v, t]) => h('option', { value: v }, t)));
+    s.value = f[key] || '';
+    s.addEventListener('change', () => { f[key] = s.value; if (key === 'make') delete f.model; setFilters(f); renderFilterPanel(); });
+    return h('label', {}, h('span', {}, label), s);
+  };
+  const dyn = (key, label, type, params) => {
+    const s = h('select', {}, h('option', { value: '' }, 'Alle'));
+    if (f[key]) s.append(h('option', { value: f[key] }, f[key]));
+    s.value = f[key] || '';
+    suggest(type, params).then((list) => {
+      for (const v of list) if (v !== f[key]) s.append(h('option', { value: v }, v));
+    });
+    s.addEventListener('change', () => { f[key] = s.value; if (key === 'make') delete f.model; setFilters(f); renderFilterPanel(); });
+    return h('label', {}, h('span', {}, label), s);
+  };
+  const date = (key, label) => {
+    const i = h('input', { type: 'date', value: f[key] || '' });
+    i.addEventListener('change', () => { f[key] = i.value; setFilters(f); });
+    return h('label', {}, h('span', {}, label), i);
+  };
+  const na = h('input', { type: 'checkbox', checked: !!f.notInAlbum });
+  na.addEventListener('change', () => { f.notInAlbum = na.checked; setFilters(f); });
+  const rating = h('select', {},
+    ...[['', 'Alle'], ['1', 'ab ★'], ['2', 'ab ★★'], ['3', 'ab ★★★'], ['4', 'ab ★★★★'], ['5', '★★★★★'], ['u', 'Unbewertet']].map(([v, t]) => h('option', { value: v }, t)));
+  rating.value = f.unrated ? 'u' : f.rating || '';
+  rating.addEventListener('change', () => {
+    if (rating.value === 'u') { f.unrated = true; delete f.rating; } else { f.rating = rating.value; delete f.unrated; }
+    setFilters(f);
+  });
+  const reset = h('button', { class: 'small', disabled: !activeFilters() }, 'Alle Filter zurücksetzen');
+  reset.addEventListener('click', () => { setFilters({}); renderFilterPanel(); });
+  panel.append(
+    sel('gps', 'Standort', [['', 'Alle'], ['no', 'Ohne Standort'], ['yes', 'Mit Standort']]),
+    sel('kind', 'Dateityp', [['', 'Alle'], ['raw', 'Nur RAW'], ['other', 'Kein RAW (JPEG, HEIC …)']]),
+    sel('edited', 'Darkroom', [['', 'Alle'], ['yes', 'Mit Darkroom bearbeitet'], ['no', 'Noch nicht bearbeitet']]),
+    h('label', {}, h('span', {}, 'Bewertung'), rating),
+    dyn('make', 'Kamera-Hersteller', 'camera-make', {}),
+    dyn('model', 'Kamera-Modell', 'camera-model', f.make ? { make: f.make } : {}),
+    dyn('lensModel', 'Objektiv', 'camera-lens-model', f.make ? { make: f.make } : {}),
+    dyn('country', 'Land', 'country', {}),
+    date('from', 'Aufgenommen ab'),
+    date('to', 'Aufgenommen bis'),
+    h('label', { class: 'check' }, na, h('span', {}, 'In keinem Album')),
+    h('div', { class: 'fp-actions' }, reset));
+}
+$('#btn-filter').addEventListener('click', () => {
+  const p = $('#filter-panel');
+  const open = p.classList.toggle('hidden') === false;
+  if (open) renderFilterPanel();
+});
+updateFilterUi();
+
+// ---------------------------------------------------------------- albums: add photos (library selection / develop)
+async function albumPicker(ids, { withVersions = false, onDone } = {}) {
+  let list = [];
+  const search = h('input', { type: 'search', placeholder: 'Album suchen oder neuen Namen eingeben…' });
+  const ul = h('ul', { class: 'album-pick' });
+  const status = h('div', { class: 'hint' });
+  const n = ids.length;
+  const add = async (body, label) => {
+    status.innerHTML = '<span class="spinner"></span> Wird hinzugefügt…';
+    ul.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+    try {
+      const res = await api('/api/albums/add', { method: 'POST', json: { ids, withVersions, ...body } });
+      modal(null);
+      toast(res.created ? `Album „${label}“ angelegt mit ${res.count} ${res.count === 1 ? 'Foto' : 'Fotos'}.`
+        : `${res.count} ${res.count === 1 ? 'Foto' : 'Fotos'} zu „${label}“ hinzugefügt${res.already ? ` (${res.already} waren schon drin)` : ''}.`);
+      loadAlbums();
+      onDone?.();
+    } catch (e) {
+      status.textContent = 'Fehler: ' + e.message;
+      ul.querySelectorAll('button').forEach((b) => { b.disabled = false; });
+    }
+  };
+  const render = () => {
+    const q = search.value.trim().toLowerCase();
+    ul.innerHTML = '';
+    const exact = list.some((a) => (a.name || '').toLowerCase() === q);
+    if (q && !exact) {
+      const b = h('button', { class: 'new' }, `+ Neues Album „${search.value.trim()}“`);
+      b.addEventListener('click', () => add({ albumName: search.value.trim() }, search.value.trim()));
+      ul.append(h('li', {}, b));
+    }
+    for (const a of list.filter((x) => !q || (x.name || '').toLowerCase().includes(q))) {
+      const b = h('button', {}, h('span', {}, a.name || '(ohne Name)'), h('span', { class: 'muted' }, String(a.count ?? '')));
+      b.addEventListener('click', () => add({ albumId: a.id }, a.name));
+      ul.append(h('li', {}, b));
+    }
+    if (!ul.children.length) ul.append(h('li', { class: 'muted' }, 'Noch keine Alben – Namen eingeben, um eines anzulegen.'));
+  };
+  search.addEventListener('input', render);
+  search.addEventListener('keydown', (e) => { if (e.key === 'Enter') ul.querySelector('button')?.click(); });
+  modal([
+    h('h3', {}, `Zu Album hinzufügen (${n} ${n === 1 ? 'Foto' : 'Fotos'}${withVersions ? ' + Versionen' : ''})`),
+    search, ul, status,
+    h('div', { class: 'actions' }, h('button', { onclick: () => modal(null) }, 'Abbrechen')),
+  ]);
+  setTimeout(() => search.focus(), 50);
+  ul.append(h('li', { class: 'muted' }, h('span', { class: 'spinner' }), ' Lädt Alben…'));
+  try { list = await api('/api/albums'); } catch { list = []; }
+  render();
+}
+$('#sel-album').addEventListener('click', () => albumPicker([...S.sel], { onDone: () => setSelecting(false) }));
+
+async function renderAlbums() {
+  const body = $('#album-body');
+  if (!body || !S.id) return;
+  const id = S.id;
+  let al = [];
+  try { al = await api(`/api/asset-albums/${id}`); } catch { /* ignore */ }
+  if (S.id !== id) return;
+  body.innerHTML = '';
+  const chips = h('div', { class: 'album-chips' });
+  for (const a of al) {
+    const x = h('button', { class: 'x', title: 'Aus diesem Album entfernen' }, '×');
+    x.addEventListener('click', async () => {
+      if (!confirm(`Foto (mit seinen Versionen) aus „${a.name}“ entfernen?`)) return;
+      try { await api('/api/albums/remove', { method: 'POST', json: { albumId: a.id, ids: [id], withVersions: true } }); loadAlbums(); renderAlbums(); }
+      catch (e) { toast(e.message, { error: true }); }
+    });
+    chips.append(h('span', { class: 'album-chip' }, a.name || '(ohne Name)', x));
+  }
+  if (!al.length) chips.append(h('span', { class: 'muted small-text' }, 'In keinem Album.'));
+  const add = h('button', { class: 'small' }, '+ Zu Album hinzufügen…');
+  add.addEventListener('click', () => albumPicker([id], { withVersions: true, onDone: renderAlbums }));
+  body.append(chips, h('div', { class: 'row gap' }, add));
 }
 
 // ---------------------------------------------------------------- library: selection, drafts, sync
@@ -560,6 +735,7 @@ async function openAsset(id) {
     refreshControls();
     updateSaveInfo();
     renderLocation();
+    renderAlbums();
     stageMsg(null);
     layout(); draw();
     endPeek();

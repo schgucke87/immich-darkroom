@@ -406,3 +406,28 @@ body.mobile .geo-row.head { display: none; }
 .loc-sugg { margin-top: 8px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; display: grid; gap: 6px; }
 .loc-sugg.far { border-color: rgba(255, 190, 90, .4); }
 #loc-body .row { margin-top: 8px; }
+
+/* library filters */
+#btn-filter { display: inline-flex; align-items: center; gap: 5px; }
+#btn-filter svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
+.badge-n { background: var(--accent); color: #fff; border-radius: 9px; font-size: 10px; padding: 0 6px; line-height: 16px; }
+#filter-sum { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+#filter-sum .clear { color: var(--accent); margin-left: 2px; }
+.filter-panel { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px 14px; background: var(--bg2); border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin-bottom: 12px; }
+.filter-panel label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+.filter-panel label.check { display: flex; align-items: center; gap: 8px; color: var(--fg, #ddd); font-size: 13px; }
+.filter-panel select, .filter-panel input[type=date] { width: 100%; }
+.filter-panel .fp-actions { display: flex; align-items: flex-end; }
+/* albums */
+.album-pick { list-style: none; margin: 10px 0; padding: 0; max-height: 50vh; overflow-y: auto; display: grid; gap: 4px; }
+.album-pick button { width: 100%; display: flex; justify-content: space-between; text-align: left; padding: 8px 10px; }
+.album-pick button.new { color: var(--accent); border-style: dashed; }
+.modal-box input[type=search] { width: 100%; }
+.album-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.album-chip { display: inline-flex; align-items: center; gap: 4px; background: var(--bg3); border: 1px solid var(--line); border-radius: 12px; padding: 2px 4px 2px 10px; font-size: 12px; }
+.album-chip .x { background: none; border: none; padding: 0 5px; color: var(--muted); font-size: 14px; line-height: 1; cursor: pointer; }
+.album-chip .x:hover { color: #ff8a8a; }
+#album-body .row { margin-top: 8px; }
+body.mobile .filter-panel { grid-template-columns: 1fr 1fr; }
+body.mobile #filter-sum { display: none; }
+input[type=date] { color-scheme: dark; background: var(--bg); color: inherit; border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; }
