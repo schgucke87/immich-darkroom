@@ -115,7 +115,7 @@ await page.waitForSelector('#modal:not(.hidden)');
 await shot('7-save');
 await page.locator('#modal button.primary').tap();
 await page.waitForSelector('#modal.hidden', { state: 'attached', timeout: 90000 });
-ok(/Gespeichert/.test(await page.locator('#toast').textContent()), 'saved from mobile');
+ok(/gespeichert/i.test(await page.locator('#toast').textContent()), 'saved from mobile');
 
 // landscape
 await page.setViewportSize({ width: 915, height: 412 });

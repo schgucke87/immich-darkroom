@@ -1,9 +1,10 @@
 """Password login with a signed session cookie.
 
-Active only when APP_PASSWORD is set.  The cookie holds
-`<expiry>.<hmac>`; the HMAC key is derived from a random secret stored in
-DATA_DIR/session.key *and* the password, so changing APP_PASSWORD logs out
-every session.  Failed logins are rate limited per client and globally.
+Active only when APP_PASSWORD is set; APP_USERNAME additionally requires a
+user name.  The cookie holds `<expiry>.<hmac>`; the HMAC key is derived from a
+random secret stored in DATA_DIR/session.key *and* the credentials, so changing
+APP_USERNAME or APP_PASSWORD logs out every session.  Failed logins are rate
+limited per client and globally.
 """
 from __future__ import annotations
 
@@ -31,15 +32,21 @@ WINDOW = 15 * 60         # ... within this many seconds -> locked for WINDOW
 
 
 class Auth:
-    def __init__(self, password: str, data_dir: Path, days: float):
+    def __init__(self, password: str, data_dir: Path, days: float, username: str = ""):
         self.password = password
+        self.username = username
         self.enabled = bool(password)
+        # browsers keep cookies at most 400 days; below ~1 h "remember" is pointless
+        days = min(400.0, max(1 / 24, days)) if days > 0 else 30.0
         self.max_age = int(days * 86400)
         self.short_age = 12 * 3600  # "don't remember": browser session, max 12 h
         self.key = b""
         if self.enabled:
             secret = self._secret(data_dir)
-            self.key = hmac.new(secret, b"pw:" + password.encode(), hashlib.sha256).digest()
+            cred = b"pw:" + password.encode()
+            if username:
+                cred = b"user:" + username.encode() + b"\0" + cred
+            self.key = hmac.new(secret, cred, hashlib.sha256).digest()
         self.fails_client: dict[str, deque] = defaultdict(deque)
         self.fails_all: deque = deque()
 
@@ -71,8 +78,11 @@ class Auth:
         good = hmac.new(self.key, exp_s.encode(), hashlib.sha256).hexdigest()
         return hmac.compare_digest(mac, good)
 
-    def check_password(self, pw: str) -> bool:
-        return hmac.compare_digest(pw.encode(), self.password.encode())
+    def check(self, user: str, pw: str) -> bool:
+        """Constant-time check of user name (if configured) and password."""
+        ok_pw = hmac.compare_digest(pw.encode(), self.password.encode())
+        ok_user = hmac.compare_digest(user.strip().casefold().encode(), self.username.strip().casefold().encode()) if self.username else True
+        return ok_pw and ok_user
 
     # ------------------------------------------------------------ rate limit
     @staticmethod
@@ -141,6 +151,11 @@ class Auth:
     def login_page(self, nxt: str = "/", error: str = "", status: int = 200) -> HTMLResponse:
         days = round(self.max_age / 86400)
         err = f'<p class="err">{html.escape(error)}</p>' if error else ""
+        user_field = (
+            '<label for="user">Benutzername</label>\n'
+            '<input id="user" type="text" name="username" autocomplete="username" autocapitalize="none" '
+            'autocorrect="off" spellcheck="false" autofocus required>\n'
+        ) if self.username else ""
         body = f"""<!doctype html><html lang="de"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#090c12">
@@ -157,15 +172,15 @@ class Auth:
 body{{display:flex;align-items:center;justify-content:center;height:100vh;overflow:auto}}
 form{{background:var(--bg2);border:1px solid var(--line);border-radius:8px;padding:24px 26px;width:320px;max-width:92vw}}
 h1{{font-size:18px;margin:0 0 18px;display:flex;align-items:center;gap:8px}}
-input[type=password]{{width:100%;margin:6px 0 12px;padding:8px;font-size:16px}}
+input[type=password],input[type=text]{{width:100%;margin:6px 0 12px;padding:8px;font-size:16px}}
 label.r{{display:flex;gap:8px;align-items:center;color:var(--muted);margin-bottom:16px}}
 button{{width:100%;padding:8px}} .err{{color:var(--danger);margin:0 0 12px}}
 </style></head><body>
 <form method="post" action="/login">
 <h1><span class="logo"></span>Darkroom</h1>
 {err}
-<label for="pw">Passwort</label>
-<input id="pw" type="password" name="password" autocomplete="current-password" autofocus required>
+{user_field}<label for="pw">Passwort</label>
+<input id="pw" type="password" name="password" autocomplete="current-password" {"" if self.username else "autofocus "}required>
 <input type="hidden" name="next" value="{html.escape(nxt)}">
 <label class="r"><input type="checkbox" name="remember" value="1" checked> Angemeldet bleiben ({days} Tage)</label>
 <button class="primary" type="submit">Anmelden</button>

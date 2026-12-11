@@ -10,6 +10,7 @@ services:
       IMMICH_URL: http://192.168.1.10:2283      # how the container reaches Immich
       IMMICH_PUBLIC_URL: https://photos.example.com  # optional: for "open in Immich" links
       IMMICH_API_KEY: change-me
+      APP_USERNAME: ""                          # login user name (recommended)
       APP_PASSWORD: ""                          # login password (strongly recommended)
       SESSION_DAYS: "30"                        # how long "stay logged in" lasts
     volumes:

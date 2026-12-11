@@ -76,7 +76,9 @@ async def _shutdown():
 
 
 # ------------------------------------------------------------------ auth
-auth = Auth(APP_PASSWORD, DATA, float(os.environ.get("SESSION_DAYS", "30")))
+auth = Auth(APP_PASSWORD, DATA, float(os.environ.get("SESSION_DAYS", "30") or 30), os.environ.get("APP_USERNAME", ""))
+if auth.enabled and not auth.username:
+    log.warning("APP_USERNAME ist nicht gesetzt – empfohlen: Benutzername zusätzlich zum Passwort")
 if not auth.enabled:
     log.warning("APP_PASSWORD ist nicht gesetzt - die App ist ohne Anmeldung erreichbar")
 
@@ -116,11 +118,11 @@ async def login(request: Request):
     if wait:
         log.warning("login locked for %s (%ss)", cid, wait)
         return auth.login_page(nxt, f"Zu viele Fehlversuche. Bitte in {max(1, wait // 60)} Minuten erneut versuchen.", 429)
-    if not auth.check_password(str(form.get("password") or "")):
+    if not auth.check(str(form.get("username") or ""), str(form.get("password") or "")):
         auth.fail(cid)
         log.warning("failed login from %s", cid)
         await slow_fail()
-        return auth.login_page(nxt, "Falsches Passwort.", 401)
+        return auth.login_page(nxt, "Benutzername oder Passwort falsch." if auth.username else "Falsches Passwort.", 401)
     auth.succeed(cid)
     resp = RedirectResponse(nxt, status_code=303)
     auth.set_cookie(resp, request, remember=form.get("remember") == "1")
@@ -246,9 +248,13 @@ def _draft_path(asset_id: str) -> Path:
     return DATA / "drafts" / f"{asset_id}.json"
 
 
-def read_draft(asset_id: str):
+def read_draft(asset_id: str) -> dict | None:
+    """{recipe, editId}; older drafts were the bare recipe."""
     p = _draft_path(asset_id)
-    return json.loads(p.read_text()) if p.exists() else None
+    if not p.exists():
+        return None
+    d = json.loads(p.read_text())
+    return d if d.get("draftV") == 2 else {"draftV": 2, "recipe": d, "editId": None}
 
 
 # ------------------------------------------------------------------ API
@@ -333,6 +339,35 @@ async def thumb(asset_id: str, size: str = "thumbnail"):
     )
 
 
+def _versions(meta: dict) -> list[dict]:
+    """Saved versions of an original (oldest first). Older metadata only knew one edit."""
+    vs = meta.get("versions")
+    if isinstance(vs, list):
+        return [v for v in vs if isinstance(v, dict) and v.get("editId")]
+    if meta.get("editId"):
+        return [{"editId": meta["editId"], "n": 1, "savedAt": meta.get("savedAt"), "recipe": meta.get("recipe")}]
+    return []
+
+
+async def _live_versions(meta: dict) -> list[dict]:
+    """Drop versions whose edit was deleted or trashed in Immich."""
+    vs = _versions(meta)
+
+    async def alive(v):
+        try:
+            e = await immich.asset(v["editId"])
+            return not e.get("isTrashed")
+        except ImmichError as e:
+            return e.status not in (400, 404)  # unknown error: keep it
+
+    flags = await asyncio.gather(*(alive(v) for v in vs))
+    return [v for v, ok in zip(vs, flags) if ok]
+
+
+def _vname(v: dict) -> str:
+    return f"Version {v.get('n') or 1}"
+
+
 @app.get("/api/asset/{asset_id}")
 async def asset_info(asset_id: str):
     a = await immich.asset(asset_id)
@@ -345,19 +380,23 @@ async def asset_info(asset_id: str):
         except ImmichError:
             src = None
         if src and not src.get("isTrashed"):
-            return {"redirect": source_id, "editOf": source_id}
+            return {"redirect": source_id, "editOf": source_id, "version": asset_id}
         note = "Das Original wurde gelöscht – die Bearbeitung wird als eigenständiges Foto geöffnet."
         meta = {}
     draft = read_draft(asset_id)
     exif = a.get("exifInfo") or {}
+    versions = await _live_versions(meta) if meta else []
+    cur = next((v for v in versions if v["editId"] == meta.get("editId")), versions[-1] if versions else None)
     return {
         "asset": _slim(a),
         "exif": {k: exif.get(k) for k in ("make", "model", "lensModel", "fNumber", "exposureTime", "iso", "focalLength", "dateTimeOriginal")},
-        "saved": meta.get("recipe"),
-        "editId": meta.get("editId"),
+        "versions": [{**v, "name": _vname(v)} for v in versions],
+        "saved": cur.get("recipe") if cur else None,
+        "editId": cur["editId"] if cur else None,
         "note": note,
-        "savedAt": meta.get("savedAt"),
-        "draft": draft,
+        "savedAt": cur.get("savedAt") if cur else None,
+        "draft": draft and draft.get("recipe"),
+        "draftEditId": draft and draft.get("editId"),
     }
 
 
@@ -406,7 +445,7 @@ async def put_draft(asset_id: str, body: dict = Body(...)):
     if body.get("recipe") is None:
         p.unlink(missing_ok=True)
     else:
-        p.write_text(json.dumps(body["recipe"]))
+        p.write_text(json.dumps({"draftV": 2, "recipe": body["recipe"], "editId": body.get("editId")}))
     return {"ok": True}
 
 
@@ -457,7 +496,6 @@ async def export(asset_id: str, body: dict = Body(...)):
     recipe = E.merge_recipe(body.get("recipe"), ld.mode)
     fmt = body.get("format", "jpeg")
     quality = int(body.get("quality", 95))
-    replace_previous = bool(body.get("replacePrevious", True))
     t0 = time.time()
 
     # unique per export: Immich de-duplicates by checksum, and an identical
@@ -482,15 +520,23 @@ async def export(asset_id: str, body: dict = Body(...)):
         out, ext, mime, w, h = await run_in_threadpool(work)
     log.info("rendered %s %dx%d in %.1fs", asset_id, w, h, time.time() - t0)
 
-    stem = (a.get("originalFileName") or "photo").rsplit(".", 1)[0]
-    filename = f"{stem}_edit.{ext}"
     now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     prev = (await immich.get_metadata(asset_id, META_KEY)) or {}
+    versions = await _live_versions(prev)
+    # "replace": overwrite the version being edited (its old file goes to the
+    # trash); "duplicate": keep it and add a new version next to it.
+    mode = body.get("mode") or ("replace" if body.get("replacePrevious", True) else "duplicate")
+    target = body.get("editId", prev.get("editId"))
+    old = next((v for v in versions if v["editId"] == target), None) if mode == "replace" else None
+    n = old["n"] if old and old.get("n") else max([v.get("n") or 1 for v in versions] + [0]) + 1
+
+    stem = (a.get("originalFileName") or "photo").rsplit(".", 1)[0]
+    filename = f"{stem}_edit{'' if n == 1 else n}.{ext}"
     up = await immich.upload(
         out, filename, mime,
         file_created_at=a.get("fileCreatedAt") or now,
         file_modified_at=now,
-        metadata=[{"key": META_KEY, "value": {"sourceId": asset_id, "savedAt": now}}],
+        metadata=[{"key": META_KEY, "value": {"sourceId": asset_id, "savedAt": now, "version": n}}],
     )
     new_id = up["id"]
     if up.get("status") == "duplicate":
@@ -510,10 +556,11 @@ async def export(asset_id: str, body: dict = Body(...)):
     if a.get("exifInfo", {}).get("description"):
         await step("description", immich.update_asset(new_id, {"description": a["exifInfo"]["description"]}))
 
-    # stack: edit on top, original (and its former stack mates) below
-    prev_edit = prev.get("editId") if replace_previous and prev.get("editId") != new_id else None
-    ids = [new_id, asset_id]
-    stack = a.get("stack")
+    # stack: newest edit on top, original, other versions (and former stack mates) below
+    prev_edit = old["editId"] if old and old["editId"] != new_id else None
+    ids = [new_id, asset_id] + [v["editId"] for v in versions if v["editId"] not in (new_id, prev_edit)]
+    fresh = await step("asset read", immich.asset(asset_id))  # cached copy may predate earlier saves
+    stack = (fresh or a).get("stack")
     if stack and stack.get("id"):
         st = await step("stack read", immich.stack(stack["id"]))
         if st:
@@ -524,12 +571,19 @@ async def export(asset_id: str, body: dict = Body(...)):
     if prev_edit:
         await step("trash previous edit", immich.trash([prev_edit]))
 
+    entry = {"editId": new_id, "n": n, "savedAt": now, "recipe": recipe}
+    versions = [v for v in versions if v["editId"] not in (new_id, prev_edit)]
+    versions.append(entry)
+    versions.sort(key=lambda v: v.get("n") or 1)
     await step(
         "metadata",
-        immich.put_metadata(asset_id, META_KEY, {"recipe": recipe, "editId": new_id, "savedAt": now}),
+        immich.put_metadata(asset_id, META_KEY, {"recipe": recipe, "editId": new_id, "savedAt": now, "versions": versions}),
     )
     _draft_path(asset_id).unlink(missing_ok=True)
-    return {"ok": True, "editId": new_id, "width": w, "height": h, "seconds": round(time.time() - t0, 1), "warnings": warnings}
+    return {
+        "ok": True, "editId": new_id, "version": n, "versions": [{**v, "name": _vname(v)} for v in versions],
+        "width": w, "height": h, "seconds": round(time.time() - t0, 1), "warnings": warnings,
+    }
 
 
 # ------------------------------------------------------------------ cleanup

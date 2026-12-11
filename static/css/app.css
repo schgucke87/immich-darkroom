@@ -313,3 +313,9 @@ body.mobile[data-view=develop] #btn-install { display: none; }
 .update-bar { position: fixed; top: calc(56px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 55; background: var(--sel2); border: 1px solid var(--accent); border-radius: 20px; padding: 6px 8px 6px 16px; display: flex; gap: 12px; align-items: center; box-shadow: 0 4px 20px rgba(0,0,0,.5); white-space: nowrap; }
 .update-bar button { border-radius: 14px; }
 .modal-box ol.hint { padding-left: 20px; font-size: 13px; line-height: 1.6; }
+
+/* ---------- versions / save mode ---------- */
+#versions li .muted { font-size: 11px; }
+#versions li a.x { text-decoration: none; color: var(--accent2); }
+.save-mode { display: flex; flex-direction: column; gap: 10px; border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; }
+.save-mode .muted { font-size: 12px; }

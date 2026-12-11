@@ -202,7 +202,8 @@ async function openAsset(id) {
   try {
     let info = await api(`/api/asset/${id}`);
     if (info.redirect) {
-      toast('Das ist eine gespeicherte Bearbeitung – das Original wird geöffnet.');
+      toast('Das ist eine gespeicherte Bearbeitung – das Original wird mit dieser Version geöffnet.');
+      S.pendingVersion = info.version;
       location.replace(`#/edit/${info.redirect}`);
       return;
     }
@@ -224,13 +225,22 @@ async function openAsset(id) {
     S.px = px; S.mode = px.mode;
     R.setProxy(px);
     let recipe = null, note = '';
+    const vs = info.versions || [];
+    const wanted = vs.find((v) => v.editId === S.pendingVersion);
+    S.pendingVersion = null;
+    S.target = info.editId; // the saved version this editor session updates (null = new version)
     if (info.note) note = info.note;
-    if (info.draft) { recipe = info.draft; note = 'Ungespeicherte Änderungen wiederhergestellt.'; }
-    else if (info.saved) { recipe = info.saved; note = 'Gespeicherte Bearbeitung geladen.'; }
+    if (info.draft) {
+      recipe = info.draft;
+      S.target = vs.some((v) => v.editId === info.draftEditId) ? info.draftEditId : null;
+      note = 'Ungespeicherte Änderungen wiederhergestellt.';
+    } else if (wanted) { recipe = wanted.recipe; S.target = wanted.editId; note = `${wanted.name} geladen.`; }
+    else if (info.saved) { recipe = info.saved; note = vs.length > 1 ? `${targetVersion()?.name || 'Bearbeitung'} geladen (${vs.length} Versionen).` : 'Gespeicherte Bearbeitung geladen.'; }
     S.recipe = mergeRecipe(recipe, S.mode);
     S.history = []; S.hIndex = -1;
     rememberCrop();
-    pushHistory(recipe ? (info.draft ? 'Entwurf' : 'Gespeicherte Bearbeitung') : 'Geöffnet');
+    pushHistory(recipe ? (info.draft ? 'Entwurf' : targetVersion()?.name || 'Gespeicherte Bearbeitung') : 'Geöffnet');
+    renderVersions();
     refreshControls();
     updateSaveInfo();
     stageMsg(null);
@@ -241,11 +251,51 @@ async function openAsset(id) {
   }
 }
 
+function targetVersion() { return S.info?.versions?.find((v) => v.editId === S.target) || null; }
+function nextVersionNo() { return Math.max(0, ...(S.info?.versions || []).map((v) => v.n || 1)) + 1; }
+const fmtDate = (d) => new Date(d).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' });
+
 function updateSaveInfo() {
-  const i = S.info;
-  $('#save-info').innerHTML = i?.savedAt
-    ? `Zuletzt gespeichert: ${new Date(i.savedAt).toLocaleString('de-DE')}<br>Original bleibt unverändert, die Bearbeitung liegt im Stapel darüber.`
-    : 'Noch nicht gespeichert. Das Original bleibt immer unverändert.';
+  const v = targetVersion();
+  $('#save-info').innerHTML = v
+    ? `Du bearbeitest <b>${v.name}</b> (gespeichert ${fmtDate(v.savedAt)}).<br>Das Original bleibt unverändert, die Versionen liegen im Stapel darüber.`
+    : S.info?.versions?.length
+      ? `Neue Version – wird als Version ${nextVersionNo()} gespeichert. Das Original bleibt unverändert.`
+      : 'Noch nicht gespeichert. Das Original bleibt immer unverändert.';
+  const name = S.info?.asset?.name || '';
+  $('#file-name').textContent = v && S.info.versions.length > 1 ? `${name} · ${v.name}` : name;
+}
+
+/** list of saved versions ("duplicates") of the open original */
+function renderVersions() {
+  const ul = $('#versions');
+  ul.innerHTML = '';
+  const vs = S.info?.versions || [];
+  $('#versions-panel').classList.toggle('hidden', !vs.length);
+  const dirty = () => {
+    const base = targetVersion()?.recipe;
+    return JSON.stringify(S.recipe) !== JSON.stringify(base ? mergeRecipe(base, S.mode) : defaultRecipe(S.mode));
+  };
+  const pick = (v) => {
+    if ((v?.editId ?? null) === S.target) return;
+    if (dirty() && !confirm('Ungespeicherte Änderungen verwerfen?\n(Sie bleiben im Verlauf, bis du ein anderes Foto öffnest.)')) return;
+    S.target = v ? v.editId : null;
+    S.recipe = v ? mergeRecipe(v.recipe, S.mode) : defaultRecipe(S.mode);
+    rememberCrop();
+    pushHistory(v ? `${v.name} geladen` : 'Neue Version');
+    refreshControls(); layout(); draw(); renderVersions(); saveDraftSoon();
+  };
+  for (const v of [...vs].reverse()) {
+    const li = h('li', { class: v.editId === S.target ? 'current' : '', title: 'Diese Version bearbeiten' },
+      h('span', {}, v.name, h('span', { class: 'muted' }, ` · ${fmtDate(v.savedAt)}`)),
+      S.status?.publicUrl ? h('a', { class: 'x', href: `${S.status.publicUrl}/photos/${v.editId}`, target: '_blank', rel: 'noopener', title: 'In Immich öffnen', onclick: (e) => e.stopPropagation() }, '↗') : null);
+    li.addEventListener('click', () => pick(v));
+    ul.append(li);
+  }
+  const fresh = h('li', { class: S.target ? '' : 'current', title: 'Mit den Standardwerten neu beginnen und als weitere Version speichern' }, h('span', {}, '＋ Neue Version vom Original'));
+  fresh.addEventListener('click', () => pick(null));
+  ul.append(fresh);
+  updateSaveInfo();
 }
 
 function stageMsg(html) {
@@ -582,11 +632,11 @@ function commit(label) {
 function pushHistory(label) {
   const snap = clone(S.recipe);
   const cur = S.history[S.hIndex];
-  if (cur && JSON.stringify(cur.recipe) === JSON.stringify(snap)) return;
+  if (cur && cur.target === S.target && JSON.stringify(cur.recipe) === JSON.stringify(snap)) return;
   S.history = S.history.slice(0, S.hIndex + 1);
   // merge consecutive edits of the same control
   if (cur && cur.label === label && S.hIndex > 0 && performance.now() - cur.t < 1500) S.history.pop();
-  S.history.push({ label, recipe: snap, t: performance.now() });
+  S.history.push({ label, recipe: snap, target: S.target, t: performance.now() });
   if (S.history.length > 200) S.history.shift();
   S.hIndex = S.history.length - 1;
   renderHistory();
@@ -595,6 +645,8 @@ function gotoHistory(i) {
   if (i < 0 || i >= S.history.length) return;
   S.hIndex = i;
   S.recipe = clone(S.history[i].recipe);
+  const tgt = S.history[i].target;
+  if (tgt !== undefined && tgt !== S.target) { S.target = tgt; renderVersions(); }
   rememberCrop();
   refreshControls(); renderHistory(); layout(); draw(); saveDraftSoon();
 }
@@ -613,9 +665,9 @@ $('#btn-redo').addEventListener('click', () => gotoHistory(S.hIndex + 1));
 
 function saveDraftNow() {
   if (!S.id || !S.recipe || !S.px) return Promise.resolve();
-  const same = S.info?.saved && JSON.stringify(mergeRecipe(S.info.saved, S.mode)) === JSON.stringify(S.recipe);
-  const isDefault = !S.info?.saved && JSON.stringify(defaultRecipe(S.mode)) === JSON.stringify(S.recipe);
-  return api(`/api/draft/${S.id}`, { method: 'PUT', keepalive: true, json: { recipe: same || isDefault ? null : S.recipe } }).catch(() => {});
+  const base = targetVersion()?.recipe;
+  const unchanged = JSON.stringify(base ? mergeRecipe(base, S.mode) : defaultRecipe(S.mode)) === JSON.stringify(S.recipe);
+  return api(`/api/draft/${S.id}`, { method: 'PUT', keepalive: true, json: { recipe: unchanged ? null : S.recipe, editId: S.target } }).catch(() => {});
 }
 const saveDraftSoon = debounce(saveDraftNow, 1200);
 
@@ -1311,7 +1363,15 @@ function saveDialog() {
   const q = h('input', { type: 'range', min: 60, max: 100, value: localStorage.getItem('darkroom-q') || 95 });
   const ql = h('span', {}, q.value);
   q.addEventListener('input', () => { ql.textContent = q.value; });
-  const repl = h('input', { type: 'checkbox', checked: S.info?.editId ? true : false });
+  const cur = targetVersion();
+  const nNew = nextVersionNo();
+  const optUpd = h('input', { type: 'radio', name: 'savemode', value: 'replace', checked: true });
+  const optDup = h('input', { type: 'radio', name: 'savemode', value: 'duplicate' });
+  const modeBox = cur
+    ? h('div', { class: 'field save-mode' },
+      h('label', { class: 'check' }, optUpd, h('span', {}, h('b', {}, `${cur.name} aktualisieren`), h('br'), h('span', { class: 'muted' }, 'Die bisherige Datei dieser Version wandert in den Immich-Papierkorb.'))),
+      h('label', { class: 'check' }, optDup, h('span', {}, h('b', {}, `Als Duplikat speichern (Version ${nNew})`), h('br'), h('span', { class: 'muted' }, `${cur.name} bleibt erhalten – z. B. für eine Schwarzweiß- und eine Farbversion.`))))
+    : h('div', { class: 'field hint' }, S.info?.versions?.length ? `Wird als zusätzliche Version ${nNew} gespeichert; die vorhandenen Versionen bleiben erhalten.` : '');
   fmt.value = localStorage.getItem('darkroom-fmt') || 'jpeg';
   const qrow = h('div', { class: 'field row gap' }, h('span', { style: 'width:70px' }, 'Qualität'), q, ql);
   const syncQ = () => qrow.classList.toggle('hidden', fmt.value !== 'jpeg');
@@ -1325,12 +1385,13 @@ function saveDialog() {
     S.saving = true; go.disabled = true; cancel.disabled = true;
     status.innerHTML = '<span class="spinner"></span> Wird in voller Auflösung entwickelt und hochgeladen…';
     try {
-      const res = await api(`/api/export/${S.id}`, { method: 'POST', json: { recipe: S.recipe, format: fmt.value, quality: +q.value, replacePrevious: repl.checked } });
-      S.info.saved = clone(S.recipe); S.info.editId = res.editId; S.info.savedAt = new Date().toISOString(); S.info.draft = null;
-      updateSaveInfo();
+      const mode = cur && optUpd.checked ? 'replace' : 'duplicate';
+      const res = await api(`/api/export/${S.id}`, { method: 'POST', json: { recipe: S.recipe, format: fmt.value, quality: +q.value, mode, editId: S.target } });
+      S.info.versions = res.versions; S.info.editId = res.editId; S.target = res.editId; S.info.draft = null;
+      renderVersions();
       modal(null);
       const link = S.status?.publicUrl ? ` · <a href="${S.status.publicUrl}/photos/${res.editId}" target="_blank" rel="noopener">In Immich öffnen</a>` : '';
-      toast(`Gespeichert (${res.width}×${res.height}, ${res.seconds}s)${link}${res.warnings?.length ? '<br>Hinweise: ' + res.warnings.join('; ') : ''}`, { html: true, ms: 9000 });
+      toast(`Version ${res.version} gespeichert (${res.width}×${res.height}, ${res.seconds}s)${link}${res.warnings?.length ? '<br>Hinweise: ' + res.warnings.join('; ') : ''}`, { html: true, ms: 9000 });
       api(`/api/draft/${S.id}`, { method: 'PUT', json: { recipe: null } }).catch(() => {});
     } catch (e) {
       status.textContent = 'Fehler: ' + e.message;
@@ -1342,7 +1403,7 @@ function saveDialog() {
     h('div', { class: 'hint' }, 'Das Original bleibt unverändert. Die Bearbeitung wird als neues Foto hochgeladen und mit dem Original gestapelt (Bearbeitung oben). Alben, Favorit und EXIF-Daten werden übernommen.'),
     h('div', { class: 'field row gap' }, h('span', { style: 'width:70px' }, 'Format'), fmt),
     qrow,
-    S.info?.editId ? h('label', { class: 'field check' }, repl, h('span', {}, 'Vorherige gespeicherte Bearbeitung ersetzen (wandert in den Immich-Papierkorb)')) : null,
+    modeBox,
     status,
     h('div', { class: 'actions' }, cancel, go),
   ].filter(Boolean));
