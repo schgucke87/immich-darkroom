@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>immich-darkroom</Name>
+  <!-- Replace OWNER with your GitHub user name (image is built by .github/workflows/docker.yml) -->
+  <Repository>ghcr.io/OWNER/immich-darkroom:latest</Repository>
+  <Registry>https://github.com/OWNER/immich-darkroom/pkgs/container/immich-darkroom</Registry>
+  <Network>bridge</Network>
+  <Shell>bash</Shell>
+  <Privileged>false</Privileged>
+  <Overview>Fotos aus Immich wie in Lightroom entwickeln (RAW, Belichtung, Kurven, HSL, Color Grading, Zuschnitt …). Das Original bleibt unverändert; die Bearbeitung wird als neues Foto im Stapel über dem Original gespeichert.</Overview>
+  <Category>MediaApp:Photos</Category>
+  <WebUI>http://[IP]:[PORT:8080]/</WebUI>
+  <Icon>https://raw.githubusercontent.com/immich-app/immich/main/design/immich-logo.svg</Icon>
+  <Config Name="WebUI Port" Target="8080" Default="8090" Mode="tcp" Description="Port der Weboberfläche" Type="Port" Display="always" Required="true" Mask="false">8090</Config>
+  <Config Name="Immich URL" Target="IMMICH_URL" Default="http://192.168.1.10:2283" Description="Adresse, unter der der Container Immich erreicht (z. B. http://UNRAID-IP:2283)" Type="Variable" Display="always" Required="true" Mask="false"></Config>
+  <Config Name="Immich API Key" Target="IMMICH_API_KEY" Default="" Description="Immich → Kontoeinstellungen → API-Schlüssel (Rechte: asset.read, asset.view, asset.download, asset.upload, asset.update, asset.delete, asset.copy, album.read, stack.read, stack.create, user.read)" Type="Variable" Display="always" Required="true" Mask="true"></Config>
+  <Config Name="Immich öffentliche URL" Target="IMMICH_PUBLIC_URL" Default="" Description="Optional: URL für 'In Immich öffnen'-Links im Browser" Type="Variable" Display="always" Required="false" Mask="false"></Config>
+  <Config Name="Passwort" Target="APP_PASSWORD" Default="" Description="Optional: Passwort für die Weboberfläche (Benutzername beliebig). Empfohlen, da die App mit deinem API-Key arbeitet." Type="Variable" Display="always" Required="false" Mask="true"></Config>
+  <Config Name="Daten" Target="/data" Default="/mnt/user/appdata/immich-darkroom" Mode="rw" Description="Cache, Entwürfe, Vorgaben" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/immich-darkroom</Config>
+  <Config Name="Vorschaugröße" Target="PROXY_SIZE" Default="2048" Description="Lange Kante der Live-Vorschau in Pixeln (größer = schärfer, mehr Datenübertragung)" Type="Variable" Display="advanced" Required="false" Mask="false">2048</Config>
+  <Config Name="Cache (MB)" Target="CACHE_MB" Default="2000" Description="Platz für zwischengespeicherte Originale" Type="Variable" Display="advanced" Required="false" Mask="false">2000</Config>
+  <Config Name="Bilder im RAM" Target="MEM_IMAGES" Default="2" Description="Anzahl entwickelter Bilder im Arbeitsspeicher (je ca. 0,5–1 GB bei 24–45 MP)" Type="Variable" Display="advanced" Required="false" Mask="false">2</Config>
+</Container>

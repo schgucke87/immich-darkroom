@@ -1,0 +1,109 @@
+# Immich Darkroom
+
+Eine Web-App, um Fotos aus [Immich](https://immich.app) zu entwickeln, ähnlich wie in Lightroom.
+Sie greift über die Immich-API auf deine Bibliothek zu. Das **Original bleibt immer unverändert**.
+
+## Funktionen
+
+- **RAW-Entwicklung** (LibRaw: CR2/CR3, NEF, ARW, RAF, ORF, RW2, DNG …) sowie JPEG, PNG, TIFF, HEIC/HEIF
+- **Live-Vorschau per WebGL2** mit derselben Mathematik wie der Export (getestet: Abweichung < 1/255)
+- **Grundeinstellungen:** Weißabgleich (Temperatur/Tönung, Pipette, Auto), Belichtung, Kontrast, Lichter, Tiefen, Weiß, Schwarz
+- **Präsenz:** Struktur, Klarheit, Dunst entfernen, Dynamik, Sättigung
+- **Gradationskurve** (RGB + einzelne Kanäle)
+- **HSL / Farbe** (8 Farbbereiche: Farbton, Sättigung, Luminanz)
+- **Color Grading** (Schatten / Mitteltöne / Lichter / Global, Überblendung, Abgleich)
+- **Details:** Schärfen (Betrag, Radius, Maskieren), Rauschreduzierung Luminanz/Farbe, sichtbar in der 1:1-Ansicht (vom Server in voller Auflösung berechnet)
+- **Effekte:** Vignette, Körnung
+- **Zuschneiden & Ausrichten:** freies und festes Seitenverhältnis, Gerade-Ausrichten mit automatischer Begrenzung, 90°-Drehen, Spiegeln
+- Vorher/Nachher, Verlauf mit Rückgängig/Wiederholen, Vorgaben (eigene speichern), Einstellungen kopieren/einfügen, Histogramm mit Clipping-Anzeige
+- Automatische Entwürfe: Ungespeicherte Änderungen bleiben erhalten, auch nach einem Neustart.
+
+## So wird gespeichert
+
+1. Das Foto wird auf dem Server in voller Auflösung entwickelt (JPEG oder 16-Bit-TIFF, sRGB).
+2. EXIF-Daten (Kamera, Objektiv, Aufnahmedatum, GPS) werden mit `exiftool` aus dem Original übernommen.
+3. Das Ergebnis wird als **neues Asset** in Immich hochgeladen, mit gleichem Aufnahmedatum.
+4. Alben, Favorit und geteilte Links werden vom Original übernommen (`PUT /assets/copy`).
+5. Bearbeitung und Original werden **gestapelt**, die Bearbeitung liegt oben.
+6. Das „Rezept“ (alle Regler) wird als Asset-Metadatum `darkroom` am Original gespeichert.
+   Öffnest du das Foto später wieder, sind alle Regler wie zuvor. Speicherst du erneut,
+   wandert die vorherige Bearbeitung (optional) in den Papierkorb.
+
+## Installation auf Unraid
+
+### 1. Image bauen lassen (einmalig)
+
+Repository nach GitHub pushen. Der Workflow `.github/workflows/docker.yml` baut das Image automatisch
+und legt es als `ghcr.io/<dein-github-name>/immich-darkroom:latest` ab.
+Ist das Repository privat, stelle das Paket in GitHub unter *Packages → Package settings* auf
+„public“ oder hinterlege auf Unraid einen Registry-Login.
+
+### 2. API-Key in Immich anlegen
+
+Immich → Kontoeinstellungen → API-Schlüssel → Neuer Schlüssel. Nötige Rechte:
+`asset.read`, `asset.view`, `asset.download`, `asset.upload`, `asset.update`, `asset.delete`,
+`asset.copy`, `album.read`, `stack.read`, `stack.create`, `user.read`.
+
+### 3. Container anlegen
+
+Lege `unraid/immich-darkroom.xml` unter `/boot/config/plugins/dockerMan/templates-user/my-immich-darkroom.xml`
+ab und ersetze dort `OWNER` durch deinen GitHub-Namen.
+Danach: *Docker → Add Container → Template: immich-darkroom*.
+
+| Variable | Bedeutung |
+|---|---|
+| `IMMICH_URL` | Wie der Container Immich erreicht, z. B. `http://192.168.1.10:2283` |
+| `IMMICH_API_KEY` | API-Schlüssel aus Schritt 2 |
+| `IMMICH_PUBLIC_URL` | optional, für „In Immich öffnen“-Links |
+| `APP_PASSWORD` | optional, Passwort für die Oberfläche (Basic Auth, Benutzername egal). **Empfohlen**, denn wer die App erreicht, kann mit deinem API-Key arbeiten. |
+| `PROXY_SIZE` | lange Kante der Live-Vorschau (Standard 2048) |
+| `CACHE_MB` | Platz für zwischengespeicherte Originale in `/data` |
+| `MEM_IMAGES` | Anzahl entwickelter Bilder im RAM (je ca. 0,5–1 GB) |
+
+Alternativ mit Docker Compose: siehe `docker-compose.yml`.
+
+## Tastenkürzel
+
+| Taste | Funktion |
+|---|---|
+| `Strg+Z` / `Strg+Umschalt+Z` | Rückgängig / Wiederholen |
+| `\` | Vorher/Nachher |
+| `R` | Zuschneiden (Enter = übernehmen, Esc = abbrechen) |
+| `W` | Weißabgleich-Pipette |
+| `Z` / Doppelklick | Einpassen ↔ 1:1 |
+| `←` / `→` | Vorheriges / nächstes Foto |
+| `Strg+S` | In Immich speichern |
+| `Strg+Umschalt+C / V` | Einstellungen kopieren / einfügen |
+| `G` | Bibliothek |
+
+Regler: **Doppelklick** setzt zurück, auf den Zahlenwert klicken für eine exakte Eingabe.
+
+## Architektur
+
+```
+Browser (WebGL2-Vorschau)  ⇄  FastAPI-Backend (Python)  ⇄  Immich-API
+                               ├─ rawpy/LibRaw: RAW → linear Rec.2020 (float)
+                               ├─ numpy/OpenCV: identische Pipeline in voller Auflösung
+                               └─ exiftool: Metadaten übernehmen
+```
+
+Die Pipeline (`app/engine.py` und `static/js/shader.js`) arbeitet szenenlinear in Rec.2020:
+Weißabgleich → Belichtung → lokale Tonwerte (Lichter/Tiefen/Klarheit/Struktur/Dunst auf
+geblurrter Log-Luminanz) → Tone-Mapping (Filmkurve für RAW) → Farbe in Oklab (HSL, Dynamik,
+Sättigung, Color Grading) → Kurven → Vignette → Körnung → sRGB.
+
+## Tests
+
+```bash
+python tests/parity_prep.py BEISPIEL.CR2 /tmp/parity   # Referenz mit numpy
+node tests/parity.mjs /tmp/parity                       # gleiche Rezepte per WebGL
+python tests/parity_check.py /tmp/parity                # Vergleich
+```
+
+`tests/mock_immich.py` ist ein kleiner Immich-Ersatz (API v3.4) für End-to-End-Tests (`tests/e2e.mjs`).
+
+## Grenzen / Ideen für später
+
+- Keine lokalen Masken (Pinsel, Verlauf, KI-Motiv-/Himmelsmaske)
+- Keine Objektivkorrektur (lensfun) und keine Bereichsreparatur
+- Export nur in sRGB

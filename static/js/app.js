@@ -1,0 +1,1248 @@
+import { Renderer, parseProxy } from './shader.js';
+import {
+  defaultRecipe, mergeRecipe, clone, curveLut, wbMult, wbFromNeutral, isDefaultCurve,
+  HSL_NAMES, HSL_COLORS,
+} from './recipe.js';
+
+// ====================================================================== utils
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const h = (tag, attrs = {}, ...kids) => {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === 'class') el.className = v;
+    else if (k === 'style') el.style.cssText = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (v !== undefined && v !== null && v !== false) el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of kids.flat()) if (c !== null && c !== undefined) el.append(c.nodeType ? c : document.createTextNode(c));
+  return el;
+};
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+
+async function api(path, opts = {}) {
+  const o = { ...opts, headers: { ...(opts.headers || {}) } };
+  if (o.json !== undefined) { o.body = JSON.stringify(o.json); o.headers['content-type'] = 'application/json'; delete o.json; }
+  const r = await fetch(path, o);
+  if (!r.ok) {
+    let msg = r.statusText;
+    try { const j = await r.json(); msg = j.error || j.detail || msg; } catch { /* ignore */ }
+    throw new Error(msg);
+  }
+  const ct = r.headers.get('content-type') || '';
+  return ct.includes('json') ? r.json() : r;
+}
+
+function toast(msg, { error = false, ms = 4000, html = false } = {}) {
+  const t = $('#toast');
+  if (html) t.innerHTML = msg; else t.textContent = msg;
+  t.classList.toggle('err', error);
+  t.classList.remove('hidden');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => t.classList.add('hidden'), ms);
+}
+
+function getPath(o, p) { return p.split('.').reduce((a, k) => a[k], o); }
+function setPath(o, p, v) {
+  const ks = p.split('.'); const last = ks.pop();
+  ks.reduce((a, k) => a[k], o)[last] = v;
+}
+
+const H2F = (() => {
+  const t = new Float32Array(65536);
+  for (let i = 0; i < 65536; i++) {
+    const s = i & 0x8000 ? -1 : 1, e = (i >> 10) & 0x1f, f = i & 0x3ff;
+    t[i] = e === 0 ? s * 2 ** -14 * (f / 1024) : e === 31 ? (f ? NaN : s * Infinity) : s * 2 ** (e - 15) * (1 + f / 1024);
+  }
+  return t;
+})();
+
+// ====================================================================== state
+const S = {
+  view: 'library',
+  lib: { items: [], page: 1, next: null, loading: false, query: '', albumId: null, fav: false },
+  id: null, info: null, mode: 'raw', recipe: null, px: null,
+  history: [], hIndex: -1,
+  zoom: 'fit', center: [0.5, 0.5],
+  tool: null, before: false, status: null,
+  presets: [], clipboard: null,
+};
+let R = null; // renderer
+window.__darkroom = S; // for debugging / tests
+
+// ====================================================================== routing
+function route() {
+  const m = location.hash.match(/^#\/edit\/([0-9a-f-]+)/i);
+  if (m) { if (S.id !== m[1]) openAsset(m[1]); showView('develop'); }
+  else showView('library');
+}
+window.addEventListener('hashchange', route);
+
+function showView(v) {
+  S.view = v;
+  $('#library').classList.toggle('hidden', v !== 'library');
+  $('#develop').classList.toggle('hidden', v !== 'develop');
+  $('#dev-tools').classList.toggle('hidden', v !== 'develop');
+  $$('.mode-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
+  if (v === 'develop') requestAnimationFrame(() => { layout(); draw(); });
+  if (v === 'library' && !S.lib.items.length) loadGrid(true);
+}
+$$('.mode-btn').forEach((b) => b.addEventListener('click', () => {
+  if (b.dataset.view === 'library') location.hash = '#/';
+  else if (S.id) location.hash = `#/edit/${S.id}`;
+  else toast('Wähle zuerst ein Foto in der Bibliothek.');
+}));
+
+// ====================================================================== status
+async function checkStatus() {
+  const c = $('#conn');
+  try {
+    const s = await api('/api/status');
+    S.status = s;
+    c.className = 'conn ' + (s.ok ? 'ok' : 'err');
+    c.title = s.ok ? `Immich ${s.immich.major}.${s.immich.minor}.${s.immich.patch} · ${s.user.name}` : `Keine Verbindung: ${s.error}`;
+    if (!s.ok) toast('Keine Verbindung zu Immich: ' + s.error, { error: true, ms: 8000 });
+  } catch (e) {
+    c.className = 'conn err'; c.title = e.message;
+  }
+}
+
+// ====================================================================== library
+async function loadAlbums() {
+  try {
+    const al = await api('/api/albums');
+    const ul = $('#albums'); ul.innerHTML = '';
+    for (const a of al) {
+      const li = h('li', { 'data-album': a.id }, h('span', {}, a.name || '(ohne Name)'), h('span', { class: 'count' }, String(a.count ?? '')));
+      li.addEventListener('click', () => selectCollection({ albumId: a.id }, li));
+      ul.append(li);
+    }
+  } catch (e) { /* ignore */ }
+}
+
+function selectCollection(opts, li) {
+  $$('#collections li, #albums li').forEach((x) => x.classList.remove('active'));
+  li.classList.add('active');
+  S.lib.albumId = opts.albumId || null;
+  S.lib.fav = !!opts.fav;
+  loadGrid(true);
+}
+$$('#collections li').forEach((li) => li.addEventListener('click', () => selectCollection({ fav: li.dataset.coll === 'fav' }, li)));
+$('#search').addEventListener('input', debounce((e) => { S.lib.query = e.target.value; loadGrid(true); }, 400));
+
+async function loadGrid(reset) {
+  const L = S.lib;
+  if (L.loading) { if (reset) L.pendingReset = true; return; }
+  if (reset) { L.items = []; L.page = 1; L.next = null; $('#grid').innerHTML = ''; }
+  else if (!L.next) return;
+  L.loading = true;
+  $('#grid-more').innerHTML = '<span class="spinner"></span>';
+  try {
+    const res = await api('/api/search', { method: 'POST', json: { page: L.page, size: 120, query: L.query, albumId: L.albumId, favorites: L.fav } });
+    const start = L.items.length;
+    L.items.push(...res.items);
+    L.next = res.nextPage;
+    L.page += 1;
+    const grid = $('#grid');
+    res.items.forEach((a, i) => grid.append(cell(a, start + i)));
+    $('#grid-more').textContent = L.items.length ? (L.next ? '' : `${L.items.length} Fotos`) : 'Keine Fotos gefunden';
+  } catch (e) {
+    $('#grid-more').textContent = 'Fehler: ' + e.message;
+  } finally {
+    L.loading = false;
+    if (L.pendingReset) { L.pendingReset = false; loadGrid(true); }
+  }
+}
+
+function cell(a) {
+  const c = h('div', { class: 'cell' + (a.id === S.id ? ' selected' : ''), title: a.name, 'data-id': a.id },
+    h('img', { src: `/api/thumb/${a.id}`, loading: 'lazy', alt: '' }),
+    h('div', { class: 'tags' }, a.raw ? h('span', { class: 'tag raw' }, 'RAW') : null, a.stack ? h('span', { class: 'tag' }, `▤ ${a.stack}`) : null),
+    a.favorite ? h('span', { class: 'fav' }, '★') : null);
+  c.addEventListener('click', () => { location.hash = `#/edit/${a.id}`; });
+  return c;
+}
+
+new IntersectionObserver((ents) => { if (ents.some((e) => e.isIntersecting)) loadGrid(false); }, { root: $('#grid-wrap'), rootMargin: '600px' })
+  .observe($('#grid-more'));
+
+// ====================================================================== develop: open
+async function openAsset(id) {
+  S.id = id;
+  S.px = null;
+  S.tool = null; S.before = false; S.zoom = 'fit'; S.center = [0.5, 0.5];
+  updateToolButtons();
+  $('#tile').classList.add('hidden');
+  stageMsg('<span class="spinner"></span>Foto wird geladen…');
+  const ctx = (S.openToken = Symbol());
+  try {
+    let info = await api(`/api/asset/${id}`);
+    if (info.redirect) {
+      toast('Das ist eine gespeicherte Bearbeitung – das Original wird geöffnet.');
+      location.replace(`#/edit/${info.redirect}`);
+      return;
+    }
+    if (ctx !== S.openToken) return;
+    S.info = info;
+    $('#file-name').textContent = info.asset.name;
+    const ex = info.exif || {};
+    $('#exif').innerHTML = '';
+    $('#exif').append(
+      h('span', {}, [ex.make, ex.model].filter(Boolean).join(' ')),
+      h('span', {}, [ex.focalLength ? `${Math.round(ex.focalLength)} mm` : '', ex.fNumber ? `f/${ex.fNumber}` : '', ex.exposureTime ? `${ex.exposureTime}s` : '', ex.iso ? `ISO ${ex.iso}` : ''].filter(Boolean).join(' · ')),
+    );
+    stageMsg(`<span class="spinner"></span>${info.asset.raw ? 'RAW wird entwickelt…' : 'Bild wird geladen…'}`);
+    const r = await fetch(`/api/proxy/${id}`);
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+    const buf = await r.arrayBuffer();
+    if (ctx !== S.openToken) return;
+    const px = parseProxy(buf);
+    S.px = px; S.mode = px.mode;
+    R.setProxy(px);
+    let recipe = null, note = '';
+    if (info.draft) { recipe = info.draft; note = 'Ungespeicherte Änderungen wiederhergestellt.'; }
+    else if (info.saved) { recipe = info.saved; note = 'Gespeicherte Bearbeitung geladen.'; }
+    S.recipe = mergeRecipe(recipe, S.mode);
+    S.history = []; S.hIndex = -1;
+    rememberCrop();
+    pushHistory(recipe ? (info.draft ? 'Entwurf' : 'Gespeicherte Bearbeitung') : 'Geöffnet');
+    refreshControls();
+    updateSaveInfo();
+    stageMsg(null);
+    layout(); draw();
+    if (note) toast(note);
+  } catch (e) {
+    stageMsg('Fehler: ' + e.message);
+  }
+}
+
+function updateSaveInfo() {
+  const i = S.info;
+  $('#save-info').innerHTML = i?.savedAt
+    ? `Zuletzt gespeichert: ${new Date(i.savedAt).toLocaleString('de-DE')}<br>Original bleibt unverändert, die Bearbeitung liegt im Stapel darüber.`
+    : 'Noch nicht gespeichert. Das Original bleibt immer unverändert.';
+}
+
+function stageMsg(html) {
+  const m = $('#stage-msg');
+  if (!html) { m.classList.add('hidden'); return; }
+  m.innerHTML = html; m.classList.remove('hidden');
+}
+
+// ====================================================================== develop: geometry helpers
+function orientedDims(geo, w, h) { return geo.rot % 2 ? [h, w] : [w, h]; }
+/** output-normalised -> source-normalised uv (mirror of engine.source_coords) */
+function outToSrc([U, V], geo, w, h) {
+  const [w1, h1] = orientedDims(geo, w, h);
+  const [cx, cy, cw, ch] = geo.crop;
+  const px = (cx + cw * U) * w1, py = (cy + ch * V) * h1;
+  const a = (geo.angle * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
+  const dx = px - w1 / 2, dy = py - h1 / 2;
+  let u = (c * dx + s * dy + w1 / 2) / w1, v = (-s * dx + c * dy + h1 / 2) / h1;
+  for (let i = 0; i < geo.rot % 4; i++) [u, v] = [v, 1 - u];
+  if (geo.flip) u = 1 - u;
+  return [u, v];
+}
+function displayGeo() {
+  const g = S.recipe.geometry;
+  return S.tool === 'crop' ? { ...g, crop: [0, 0, 1, 1] } : g;
+}
+
+// ====================================================================== develop: layout / draw
+const stage = $('#stage');
+const canvas = $('#canvas');
+let viewRect = [0, 0, 1, 1];
+
+function fitInfo() {
+  const geo = displayGeo();
+  const [pw, ph] = R.outputSize(geo); // proxy px
+  const sc = S.px.fullW / S.px.w;
+  const fullW = pw * sc, fullH = ph * sc; // full-res output px
+  const sw = stage.clientWidth, sh = stage.clientHeight;
+  const pad = S.tool === 'crop' ? 40 : 16;
+  return { fullW, fullH, sw, sh, fitZ: Math.min((sw - 2 * pad) / fullW, (sh - 2 * pad) / fullH) };
+}
+function layout() {
+  if (!S.px || S.view !== 'develop') return;
+  const { fullW, fullH, sw, sh, fitZ } = fitInfo();
+  const dpr = window.devicePixelRatio || 1;
+  let cw, chh, left, top;
+  const z = S.zoom === 'fit' || S.tool === 'crop' ? fitZ : S.zoom;
+  S.curZ = z;
+  const dispW = fullW * z, dispH = fullH * z;
+  if (dispW <= sw && dispH <= sh) {
+    cw = dispW; chh = dispH; left = (sw - cw) / 2; top = (sh - chh) / 2; viewRect = [0, 0, 1, 1];
+    S.center = [0.5, 0.5];
+  } else {
+    cw = Math.min(sw, dispW); chh = Math.min(sh, dispH);
+    left = (sw - cw) / 2; top = (sh - chh) / 2;
+    const vw = cw / dispW, vh = chh / dispH;
+    S.center = [clamp(S.center[0], vw / 2, 1 - vw / 2), clamp(S.center[1], vh / 2, 1 - vh / 2)];
+    viewRect = [S.center[0] - vw / 2, S.center[1] - vh / 2, S.center[0] + vw / 2, S.center[1] + vh / 2];
+  }
+  Object.assign(canvas.style, { left: `${left}px`, top: `${top}px`, width: `${cw}px`, height: `${chh}px` });
+  const W = Math.max(1, Math.round(cw * dpr)), Hh = Math.max(1, Math.round(chh * dpr));
+  if (canvas.width !== W || canvas.height !== Hh) { canvas.width = W; canvas.height = Hh; }
+  $('#zoom-label').textContent = `${Math.round(z * 100)} %`;
+  stage.classList.toggle('pan', S.zoom !== 'fit' && S.tool !== 'crop' && (dispW > sw || dispH > sh));
+  if (S.tool === 'crop') drawCropOverlay();
+}
+window.addEventListener('resize', () => { layout(); draw(); });
+
+let rafPending = false;
+function draw() {
+  if (rafPending) return;
+  rafPending = true;
+  requestAnimationFrame(() => {
+    rafPending = false;
+    if (!S.px || S.view !== 'develop') return;
+    const rec = S.before ? { ...defaultRecipe(S.mode), geometry: S.recipe.geometry } : S.recipe;
+    R.render(rec, S.mode, { view: viewRect, geometry: displayGeo(), bg: S.tool === 'crop' ? [0.06, 0.06, 0.06] : [0, 0, 0] });
+    histogramSoon();
+    positionTile();
+    tileSoon();
+  });
+}
+
+// ---------------------------------------------------------------- histogram
+const histogramSoon = (() => {
+  let t = 0, pending = false;
+  return () => {
+    if (pending) return;
+    const wait = Math.max(0, 120 - (performance.now() - t));
+    pending = true;
+    setTimeout(() => { pending = false; t = performance.now(); drawHistogram(); }, wait);
+  };
+})();
+
+function drawHistogram() {
+  if (!S.px) return;
+  const rec = S.before ? { ...defaultRecipe(S.mode), geometry: S.recipe.geometry } : S.recipe;
+  const { data } = R.readSmall(rec, S.mode, 220);
+  const N = 128;
+  const hr = new Uint32Array(N), hg = new Uint32Array(N), hb = new Uint32Array(N);
+  for (let i = 0; i < data.length; i += 4) {
+    hr[data[i] >> 1]++; hg[data[i + 1] >> 1]++; hb[data[i + 2] >> 1]++;
+  }
+  const cv = $('#histogram'), g = cv.getContext('2d');
+  const W = cv.width, Hh = cv.height;
+  g.clearRect(0, 0, W, Hh);
+  let max = 1;
+  for (let i = 2; i < N - 2; i++) max = Math.max(max, hr[i], hg[i], hb[i]);
+  g.globalCompositeOperation = 'lighter';
+  for (const [arr, col] of [[hr, 'rgba(220,60,60,0.75)'], [hg, 'rgba(60,200,80,0.75)'], [hb, 'rgba(70,110,235,0.8)']]) {
+    g.fillStyle = col;
+    g.beginPath(); g.moveTo(0, Hh);
+    for (let i = 0; i < N; i++) g.lineTo((i / (N - 1)) * W, Hh - Math.min(1, arr[i] / max) * (Hh - 4));
+    g.lineTo(W, Hh); g.closePath(); g.fill();
+  }
+  g.globalCompositeOperation = 'source-over';
+  // clipping indicators
+  const tot = data.length / 4;
+  const clipHi = (hr[N - 1] + hg[N - 1] + hb[N - 1]) / tot, clipLo = (hr[0] + hg[0] + hb[0]) / tot;
+  g.fillStyle = clipLo > 0.003 ? '#4aa3ff' : '#333'; g.fillRect(4, 4, 10, 10);
+  g.fillStyle = clipHi > 0.003 ? '#ff5050' : '#333'; g.fillRect(W - 14, 4, 10, 10);
+  S.histLum = { r: hr, g: hg, b: hb, max };
+  if (curveUI) curveUI.draw();
+}
+
+// ---------------------------------------------------------------- 100% tiles from the server
+let tileReq = 0;
+let tileState = null; // { key, region, url }
+function tileWanted() {
+  if (!S.px || S.tool || S.before || S.zoom === 'fit') return null;
+  const dpr = window.devicePixelRatio || 1;
+  const proxyScale = S.px.w / S.px.fullW;
+  const scale = Math.min(1, S.curZ * dpr);
+  if (scale <= proxyScale * 1.1) return null;
+  return { region: viewRect.slice(), scale, key: JSON.stringify(S.recipe) };
+}
+const tileSoon = debounce(async () => {
+  const want = tileWanted();
+  if (!want) { $('#tile').classList.add('hidden'); tileState = null; return; }
+  if (tileState && tileState.key === want.key && tileState.scale === want.scale &&
+      tileState.region[0] <= want.region[0] + 1e-6 && tileState.region[1] <= want.region[1] + 1e-6 &&
+      tileState.region[2] >= want.region[2] - 1e-6 && tileState.region[3] >= want.region[3] - 1e-6) return;
+  const my = ++tileReq;
+  // ask for a bit more than visible so small pans stay sharp
+  const [x0, y0, x1, y1] = want.region, mx = (x1 - x0) * 0.15, my_ = (y1 - y0) * 0.15;
+  const region = [clamp(x0 - mx, 0, 1), clamp(y0 - my_, 0, 1), clamp(x1 + mx, 0, 1), clamp(y1 + my_, 0, 1)];
+  $('#zoom-label').innerHTML = `${Math.round(S.curZ * 100)} % <span class="spinner" style="width:10px;height:10px"></span>`;
+  try {
+    const r = await fetch(`/api/tile/${S.id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ recipe: S.recipe, region, scale: want.scale }) });
+    if (!r.ok) throw new Error(r.statusText);
+    const got = JSON.parse(r.headers.get('X-Region'));
+    const blob = await r.blob();
+    if (my !== tileReq || want.key !== JSON.stringify(S.recipe)) return;
+    if (tileState?.url) URL.revokeObjectURL(tileState.url);
+    tileState = { key: want.key, scale: want.scale, region: got, url: URL.createObjectURL(blob) };
+    $('#tile').src = tileState.url;
+    positionTile();
+  } catch (e) { /* keep the GPU preview */ }
+  finally { if (my === tileReq) $('#zoom-label').textContent = `${Math.round(S.curZ * 100)} %`; }
+}, 350);
+
+function positionTile() {
+  const img = $('#tile');
+  if (!tileState || tileState.key !== JSON.stringify(S.recipe) || !tileWanted()) { img.classList.add('hidden'); return; }
+  const [x0, y0, x1, y1] = tileState.region;
+  const [v0, w0, v1, w1] = viewRect;
+  const cl = parseFloat(canvas.style.left), ct = parseFloat(canvas.style.top);
+  const cw = parseFloat(canvas.style.width), chh = parseFloat(canvas.style.height);
+  const sx = cw / (v1 - v0), sy = chh / (w1 - w0);
+  Object.assign(img.style, {
+    left: `${cl + (x0 - v0) * sx}px`, top: `${ct + (y0 - w0) * sy}px`,
+    width: `${(x1 - x0) * sx}px`, height: `${(y1 - y0) * sy}px`,
+    clipPath: `inset(${Math.max(0, (w0 - y0) * sy)}px ${Math.max(0, (x1 - v1) * sx)}px ${Math.max(0, (y1 - w1) * sy)}px ${Math.max(0, (v0 - x0) * sx)}px)`,
+  });
+  img.classList.remove('hidden');
+}
+
+// ---------------------------------------------------------------- zoom & pan
+function setZoom(z, anchor) {
+  if (!S.px) return;
+  const old = viewRect.slice();
+  S.zoom = z;
+  if (anchor && z !== 'fit') {
+    // keep the point under the cursor fixed
+    const [ax, ay, fx, fy] = anchor;
+    layout();
+    const vw = viewRect[2] - viewRect[0], vh = viewRect[3] - viewRect[1];
+    S.center = [ax - (fx - 0.5) * vw, ay - (fy - 0.5) * vh];
+  }
+  layout(); draw();
+  return old;
+}
+function eventToOut(e) {
+  const r = canvas.getBoundingClientRect();
+  const fx = (e.clientX - r.left) / r.width, fy = (e.clientY - r.top) / r.height;
+  return [viewRect[0] + fx * (viewRect[2] - viewRect[0]), viewRect[1] + fy * (viewRect[3] - viewRect[1]), fx, fy];
+}
+stage.addEventListener('wheel', (e) => {
+  if (!S.px || S.tool === 'crop') return;
+  e.preventDefault();
+  const cur = S.curZ;
+  const nz = clamp(cur * Math.exp(-e.deltaY * 0.0015), 0.02, 8);
+  const r = stage.getBoundingClientRect();
+  const { fitZ } = fitInfo();
+  if (nz <= fitZ * 1.001) { setZoom('fit'); return; }
+  const a = eventToOut(e);
+  // fraction relative to stage (canvas may be smaller than stage)
+  const fx = (e.clientX - r.left) / r.width, fy = (e.clientY - r.top) / r.height;
+  setZoom(nz, [a[0], a[1], fx, fy]);
+}, { passive: false });
+
+let drag = null;
+stage.addEventListener('pointerdown', (e) => {
+  if (!S.px || e.button !== 0) return;
+  if (S.tool === 'wb') { pickWB(e); return; }
+  if (S.tool === 'crop') return;
+  if (S.zoom !== 'fit') {
+    drag = { x: e.clientX, y: e.clientY, c: S.center.slice(), moved: false };
+    stage.setPointerCapture(e.pointerId);
+    stage.classList.add('panning');
+  }
+});
+stage.addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  const vw = viewRect[2] - viewRect[0], vh = viewRect[3] - viewRect[1];
+  const cw = parseFloat(canvas.style.width), chh = parseFloat(canvas.style.height);
+  S.center = [drag.c[0] - ((e.clientX - drag.x) / cw) * vw, drag.c[1] - ((e.clientY - drag.y) / chh) * vh];
+  drag.moved = true;
+  layout(); draw();
+});
+stage.addEventListener('pointerup', () => { drag = null; stage.classList.remove('panning'); });
+stage.addEventListener('dblclick', (e) => {
+  if (!S.px || S.tool) return;
+  toggleZoom(e);
+});
+function toggleZoom(e) {
+  if (S.zoom === 'fit') {
+    const a = e ? eventToOut(e) : [0.5, 0.5, 0.5, 0.5];
+    S.center = [a[0], a[1]];
+    setZoom(1 / (window.devicePixelRatio || 1));
+  } else setZoom('fit');
+}
+$('#btn-fit').addEventListener('click', () => setZoom('fit'));
+$('#btn-100').addEventListener('click', () => setZoom(1 / (window.devicePixelRatio || 1)));
+
+// ====================================================================== recipe changes / history
+function onChange() { draw(); }
+function rememberCrop() {
+  if (S.recipe) { angleWatcher.baseCrop = S.recipe.geometry.crop.slice(); angleWatcher.baseFor = S.id; }
+}
+function commit(label) {
+  if (label !== 'Winkel') rememberCrop();
+  pushHistory(label);
+  saveDraftSoon();
+}
+function pushHistory(label) {
+  const snap = clone(S.recipe);
+  const cur = S.history[S.hIndex];
+  if (cur && JSON.stringify(cur.recipe) === JSON.stringify(snap)) return;
+  S.history = S.history.slice(0, S.hIndex + 1);
+  // merge consecutive edits of the same control
+  if (cur && cur.label === label && S.hIndex > 0 && performance.now() - cur.t < 1500) S.history.pop();
+  S.history.push({ label, recipe: snap, t: performance.now() });
+  if (S.history.length > 200) S.history.shift();
+  S.hIndex = S.history.length - 1;
+  renderHistory();
+}
+function gotoHistory(i) {
+  if (i < 0 || i >= S.history.length) return;
+  S.hIndex = i;
+  S.recipe = clone(S.history[i].recipe);
+  rememberCrop();
+  refreshControls(); renderHistory(); layout(); draw(); saveDraftSoon();
+}
+function renderHistory() {
+  const ul = $('#history'); ul.innerHTML = '';
+  S.history.forEach((e, i) => {
+    const li = h('li', { class: i === S.hIndex ? 'current' : i > S.hIndex ? 'future' : '' }, e.label);
+    li.addEventListener('click', () => gotoHistory(i));
+    ul.prepend(li);
+  });
+  $('#btn-undo').disabled = S.hIndex <= 0;
+  $('#btn-redo').disabled = S.hIndex >= S.history.length - 1;
+}
+$('#btn-undo').addEventListener('click', () => gotoHistory(S.hIndex - 1));
+$('#btn-redo').addEventListener('click', () => gotoHistory(S.hIndex + 1));
+
+const saveDraftSoon = debounce(() => {
+  if (!S.id || !S.recipe) return;
+  const same = S.info?.saved && JSON.stringify(mergeRecipe(S.info.saved, S.mode)) === JSON.stringify(S.recipe);
+  const isDefault = !S.info?.saved && JSON.stringify(defaultRecipe(S.mode)) === JSON.stringify(S.recipe);
+  api(`/api/draft/${S.id}`, { method: 'PUT', json: { recipe: same || isDefault ? null : S.recipe } }).catch(() => {});
+}, 1200);
+
+// ====================================================================== controls
+const controls = []; // { path, refresh() }
+const controlsByPath = {};
+const panelsEl = $('#panels');
+
+function fmtNum(v, step) {
+  const d = step < 0.1 ? 2 : step < 1 ? 1 : 0;
+  const s = Number(v).toFixed(d);
+  return v > 0 && !s.startsWith('+') ? `+${s}` : s;
+}
+
+function slider(path, label, min, max, step = 1, opts = {}) {
+  const def = () => getPath(defaultRecipe(S.mode), path);
+  const range = h('input', { type: 'range', min, max, step });
+  const val = h('input', { type: 'text', class: 'val' });
+  const lab = h('label', { title: 'Doppelklick: zurücksetzen' }, label);
+  const row = h('div', { class: 'slider' }, lab, range, val);
+  const ctl = { path, refresh };
+  if (opts.track) range.style.setProperty('--track', opts.track);
+  const fmt = opts.fmt || ((v) => (opts.signed === false ? String(Math.round(v * 100) / 100) : fmtNum(v, step)));
+  const set = (v, label2) => {
+    setPath(S.recipe, path, v);
+    ctl.refresh();
+    onChange();
+    if (label2) commit(label2);
+  };
+  range.addEventListener('input', () => set(parseFloat(range.value)));
+  range.addEventListener('change', () => commit(label));
+  const reset = () => set(def(), `${label} zurückgesetzt`);
+  lab.addEventListener('dblclick', reset);
+  range.addEventListener('dblclick', reset);
+  val.addEventListener('focus', () => val.select());
+  val.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.stopPropagation(); val.blur(); }
+    if (e.key === 'Escape') { e.stopPropagation(); refresh(); val.blur(); }
+  });
+  val.addEventListener('change', () => {
+    const v = parseFloat(val.value.replace(',', '.'));
+    if (Number.isFinite(v)) set(clamp(v, opts.hardMin ?? min, opts.hardMax ?? max), label); else refresh();
+  });
+  // fine adjust with arrow keys on the range
+  function refresh() {
+    if (!S.recipe) return;
+    const v = getPath(S.recipe, path);
+    range.value = v;
+    if (document.activeElement !== val) val.value = fmt(v);
+    row.classList.toggle('changed', Math.abs(v - def()) > 1e-9);
+    if (opts.onRefresh) opts.onRefresh(v, range);
+  }
+  controls.push(ctl);
+  controlsByPath[path] = ctl;
+  return row;
+}
+
+function refreshControls() {
+  controls.forEach((c) => c.refresh());
+  renderHistory();
+  if (curveUI) curveUI.draw();
+}
+
+function panel(id, title, body, actions) {
+  const open = localStorage.getItem('panel-' + id);
+  const d = h('details', { class: 'panel', open: open === null ? id === 'basic' || id === 'crop' : open === '1' },
+    h('summary', {}, title, actions ? h('span', { class: 'sum-actions', onclick: (e) => e.stopPropagation() }, actions) : null),
+    h('div', { class: 'panel-body' }, body));
+  d.addEventListener('toggle', () => localStorage.setItem('panel-' + id, d.open ? '1' : '0'));
+  return d;
+}
+
+function tabs(names, onSelect, initial = 0) {
+  const wrap = h('div', { class: 'tabs' });
+  const btns = names.map((n, i) => {
+    const b = h('button', { class: i === initial ? 'active' : '' }, n);
+    b.addEventListener('click', () => { btns.forEach((x) => x.classList.remove('active')); b.classList.add('active'); onSelect(i); });
+    wrap.append(b);
+    return b;
+  });
+  return wrap;
+}
+
+function resetGroup(paths, label) {
+  return h('button', {
+    class: 'small', title: 'Bereich zurücksetzen', onclick: (e) => {
+      e.preventDefault();
+      const d = defaultRecipe(S.mode);
+      paths.forEach((p) => setPath(S.recipe, p, clone(getPath(d, p))));
+      refreshControls(); draw(); commit(label);
+    },
+  }, '↺');
+}
+
+function buildPanels() {
+  // ------------------------------------------------ basic
+  const wbRow = h('div', { class: 'sub' }, 'Weißabgleich', h('span', { class: 'row gap' },
+    h('button', { class: 'small', id: 'btn-wb', title: 'Pipette: neutrale Stelle anklicken (W)', onclick: () => setTool(S.tool === 'wb' ? null : 'wb') }, '⌖ Pipette'),
+    h('button', { class: 'small', title: 'Automatischer Weißabgleich', onclick: autoWB }, 'Auto'),
+    h('button', { class: 'small', title: 'Wie Aufnahme', onclick: () => { S.recipe.temp = 0; S.recipe.tint = 0; refreshControls(); draw(); commit('Weißabgleich: wie Aufnahme'); } }, 'Wie Aufn.')));
+  const basic = [
+    wbRow,
+    slider('temp', 'Temperatur', -100, 100, 1, { track: 'linear-gradient(90deg,#3d6fe0,#bbb,#e6b63a)', hardMin: -200, hardMax: 200 }),
+    slider('tint', 'Tönung', -100, 100, 1, { track: 'linear-gradient(90deg,#3fbf50,#bbb,#d64fb0)', hardMin: -200, hardMax: 200 }),
+    h('div', { class: 'sub' }, 'Tonwert', h('button', { class: 'small', onclick: autoTone, title: 'Automatische Tonwerte' }, 'Auto')),
+    slider('exposure', 'Belichtung', -5, 5, 0.01),
+    slider('contrast', 'Kontrast', -100, 100),
+    slider('highlights', 'Lichter', -100, 100),
+    slider('shadows', 'Tiefen', -100, 100),
+    slider('whites', 'Weiß', -100, 100),
+    slider('blacks', 'Schwarz', -100, 100),
+    h('div', { class: 'sub' }, 'Präsenz'),
+    slider('texture', 'Struktur', -100, 100),
+    slider('clarity', 'Klarheit', -100, 100),
+    slider('dehaze', 'Dunst entf.', -100, 100),
+    slider('vibrance', 'Dynamik', -100, 100),
+    slider('saturation', 'Sättigung', -100, 100),
+  ];
+  panelsEl.append(panel('basic', 'Grundeinstellungen', basic,
+    resetGroup(['temp', 'tint', 'exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks', 'texture', 'clarity', 'dehaze', 'vibrance', 'saturation'], 'Grundeinstellungen zurückgesetzt')));
+
+  // ------------------------------------------------ tone curve
+  const curveCanvas = h('canvas', { id: 'curve', width: 600, height: 600 });
+  const curveBody = [
+    tabs(['RGB', 'Rot', 'Grün', 'Blau'], (i) => { curveUI.channel = ['master', 'r', 'g', 'b'][i]; curveUI.draw(); }),
+    h('div', { class: 'curve-wrap' }, curveCanvas),
+    h('div', { class: 'hint' }, 'Klicken: Punkt hinzufügen · Ziehen: verschieben · Doppelklick oder herausziehen: entfernen'),
+  ];
+  panelsEl.append(panel('curve', 'Gradationskurve', curveBody, resetGroup(['curve'], 'Kurve zurückgesetzt')));
+  curveUI = makeCurveEditor(curveCanvas);
+
+  // ------------------------------------------------ HSL
+  const hslGroups = ['hue', 'sat', 'lum'].map((k) => h('div', { class: k === 'hue' ? '' : 'hidden' },
+    HSL_NAMES.map((n, i) => slider(`hsl.${k}.${i}`, n, -100, 100, 1, {
+      track: k === 'hue'
+        ? `linear-gradient(90deg, ${HSL_COLORS[(i + 7) % 8]}, ${HSL_COLORS[i]}, ${HSL_COLORS[(i + 1) % 8]})`
+        : k === 'sat' ? `linear-gradient(90deg, #777, ${HSL_COLORS[i]})` : `linear-gradient(90deg, #111, ${HSL_COLORS[i]}, #eee)`,
+    }))));
+  panelsEl.append(panel('hsl', 'HSL / Farbe', [
+    tabs(['Farbton', 'Sättigung', 'Luminanz'], (i) => hslGroups.forEach((g, j) => g.classList.toggle('hidden', i !== j))),
+    ...hslGroups,
+  ], resetGroup(['hsl'], 'HSL zurückgesetzt')));
+
+  // ------------------------------------------------ colour grading
+  const zones = [['shadows', 'Schatten'], ['midtones', 'Mitteltöne'], ['highlights', 'Lichter'], ['global', 'Global']];
+  const rainbow = 'linear-gradient(90deg,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00)';
+  const zoneGroups = zones.map(([z], zi) => h('div', { class: zi === 0 ? '' : 'hidden' },
+    slider(`grading.${z}.h`, 'Farbton', 0, 360, 1, { track: rainbow, signed: false, onRefresh: () => controlsByPath[`grading.${z}.s`]?.refresh() }),
+    slider(`grading.${z}.s`, 'Sättigung', 0, 100, 1, {
+      signed: false,
+      onRefresh: (v, range) => range.style.setProperty('--track', `linear-gradient(90deg,#777,hsl(${getPath(S.recipe, `grading.${z}.h`)},80%,55%))`),
+    }),
+    slider(`grading.${z}.l`, 'Luminanz', -100, 100),
+  ));
+  panelsEl.append(panel('grading', 'Color Grading', [
+    tabs(zones.map((z) => z[1]), (i) => zoneGroups.forEach((g, j) => g.classList.toggle('hidden', i !== j))),
+    ...zoneGroups,
+    h('div', { class: 'sub' }, 'Bereiche'),
+    slider('grading.blending', 'Überblendung', 0, 100, 1, { signed: false }),
+    slider('grading.balance', 'Abgleich', -100, 100),
+  ], resetGroup(['grading'], 'Color Grading zurückgesetzt')));
+
+  // ------------------------------------------------ detail
+  panelsEl.append(panel('detail', 'Details', [
+    h('div', { class: 'hint' }, 'Schärfen und Rauschreduzierung werden auf dem Server in voller Auflösung berechnet: sichtbar in der 1:1-Ansicht und im Export.'),
+    h('div', { class: 'sub' }, 'Schärfen', h('button', { class: 'small', onclick: () => setZoom(1 / (window.devicePixelRatio || 1)) }, '1:1 ansehen')),
+    slider('sharpen.amount', 'Betrag', 0, 150, 1, { signed: false }),
+    slider('sharpen.radius', 'Radius', 0.5, 3, 0.1, { signed: false }),
+    slider('sharpen.masking', 'Maskieren', 0, 100, 1, { signed: false }),
+    h('div', { class: 'sub' }, 'Rauschreduzierung'),
+    slider('nr.luma', 'Luminanz', 0, 100, 1, { signed: false }),
+    slider('nr.color', 'Farbe', 0, 100, 1, { signed: false }),
+  ], resetGroup(['sharpen', 'nr'], 'Details zurückgesetzt')));
+
+  // ------------------------------------------------ effects
+  panelsEl.append(panel('effects', 'Effekte', [
+    h('div', { class: 'sub' }, 'Vignettierung'),
+    slider('vignette.amount', 'Betrag', -100, 100),
+    slider('vignette.midpoint', 'Mittelpunkt', 0, 100, 1, { signed: false }),
+    slider('vignette.feather', 'Weiche Kante', 0, 100, 1, { signed: false }),
+    h('div', { class: 'sub' }, 'Körnung'),
+    slider('grain.amount', 'Stärke', 0, 100, 1, { signed: false }),
+    slider('grain.size', 'Größe', 0, 100, 1, { signed: false }),
+  ], resetGroup(['vignette', 'grain'], 'Effekte zurückgesetzt')));
+
+  // ------------------------------------------------ crop
+  const aspectSel = h('select', { id: 'aspect' },
+    ...[['free', 'Frei'], ['orig', 'Original'], ['1', '1 : 1'], ['1.25', '4 : 5 / 5 : 4'], ['1.3333', '3 : 4 / 4 : 3'], ['1.5', '2 : 3 / 3 : 2'], ['1.7778', '9 : 16 / 16 : 9']]
+      .map(([v, l]) => h('option', { value: v }, l)));
+  aspectSel.addEventListener('change', () => { applyAspect(); });
+  panelsEl.append(panel('crop', 'Zuschneiden & Ausrichten', [
+    h('div', { class: 'btnrow' },
+      h('button', { id: 'btn-crop2', onclick: () => setTool(S.tool === 'crop' ? null : 'crop') }, 'Werkzeug'),
+      h('button', { title: '90° links', onclick: () => rotate90(-1) }, '⟲'),
+      h('button', { title: '90° rechts', onclick: () => rotate90(1) }, '⟳'),
+      h('button', { title: 'Horizontal spiegeln', onclick: flipH }, '⇋'),
+      h('button', { title: 'Hoch-/Querformat tauschen', onclick: swapAspect }, '⤢')),
+    h('div', { class: 'row gap' }, h('span', { class: 'muted' }, 'Seitenverhältnis'), aspectSel),
+    slider('geometry.angle', 'Winkel', -45, 45, 0.1, { onRefresh: () => {} }),
+    h('div', { class: 'hint' }, 'Im Werkzeug: Rahmen ziehen, Ecken/Kanten anpassen. Enter übernimmt, Esc bricht ab.'),
+  ], resetGroup(['geometry'], 'Zuschnitt zurückgesetzt')));
+}
+
+
+// ====================================================================== curve editor
+let curveUI = null;
+function makeCurveEditor(cv) {
+  const ui = { channel: 'master' };
+  const g = cv.getContext('2d');
+  const pts = () => S.recipe.curve[ui.channel];
+  const toPx = ([x, y]) => [x * cv.width, (1 - y) * cv.height];
+  const fromEv = (e) => {
+    const r = cv.getBoundingClientRect();
+    return [clamp((e.clientX - r.left) / r.width, 0, 1), clamp(1 - (e.clientY - r.top) / r.height, 0, 1)];
+  };
+  ui.draw = () => {
+    if (!S.recipe) return;
+    const W = cv.width, H = cv.height;
+    g.clearRect(0, 0, W, H);
+    // histogram behind
+    if (S.histLum) {
+      const { r, g: gg, b, max } = S.histLum;
+      g.fillStyle = 'rgba(255,255,255,0.08)';
+      g.beginPath(); g.moveTo(0, H);
+      const N = r.length;
+      for (let i = 0; i < N; i++) g.lineTo((i / (N - 1)) * W, H - Math.min(1, (r[i] + gg[i] + b[i]) / 3 / max) * H * 0.9);
+      g.lineTo(W, H); g.fill();
+    }
+    g.strokeStyle = '#2c2c2c'; g.lineWidth = 2;
+    for (let i = 1; i < 4; i++) {
+      g.beginPath(); g.moveTo((i * W) / 4, 0); g.lineTo((i * W) / 4, H); g.stroke();
+      g.beginPath(); g.moveTo(0, (i * H) / 4); g.lineTo(W, (i * H) / 4); g.stroke();
+    }
+    g.strokeStyle = '#444'; g.beginPath(); g.moveTo(0, H); g.lineTo(W, 0); g.stroke();
+    const col = { master: '#ddd', r: '#e05050', g: '#50c060', b: '#5080f0' }[ui.channel];
+    // other channels faintly
+    for (const ch of ['master', 'r', 'g', 'b']) {
+      if (ch === ui.channel || isDefaultCurve(S.recipe.curve[ch])) continue;
+      const lut = curveLut(S.recipe.curve[ch], 256);
+      g.strokeStyle = { master: '#888', r: '#803030', g: '#307040', b: '#304880' }[ch]; g.lineWidth = 2;
+      g.beginPath(); lut.forEach((y, i) => { const X = (i / 255) * W, Y = (1 - y) * H; i ? g.lineTo(X, Y) : g.moveTo(X, Y); }); g.stroke();
+    }
+    const lut = curveLut(pts(), 256);
+    g.strokeStyle = col; g.lineWidth = 3;
+    g.beginPath(); lut.forEach((y, i) => { const X = (i / 255) * W, Y = (1 - y) * H; i ? g.lineTo(X, Y) : g.moveTo(X, Y); }); g.stroke();
+    for (const p of pts()) {
+      const [X, Y] = toPx(p);
+      g.fillStyle = '#111'; g.strokeStyle = col; g.lineWidth = 3;
+      g.beginPath(); g.arc(X, Y, 9, 0, Math.PI * 2); g.fill(); g.stroke();
+    }
+  };
+  let dragI = -1, removed = false;
+  const hit = (p) => {
+    const r = cv.getBoundingClientRect();
+    const tol = 12 / r.width;
+    return pts().findIndex(([x, y]) => Math.hypot(x - p[0], y - p[1]) < tol * 1.5);
+  };
+  cv.addEventListener('pointerdown', (e) => {
+    const p = fromEv(e);
+    let i = hit(p);
+    if (i < 0) {
+      const arr = pts();
+      arr.push(p); arr.sort((a, b) => a[0] - b[0]);
+      i = arr.indexOf(p);
+    }
+    dragI = i; removed = false;
+    cv.setPointerCapture(e.pointerId);
+    ui.draw(); draw();
+  });
+  cv.addEventListener('pointermove', (e) => {
+    if (dragI < 0) return;
+    const arr = pts();
+    const r = cv.getBoundingClientRect();
+    const outside = e.clientX < r.left - 20 || e.clientX > r.right + 20 || e.clientY < r.top - 20 || e.clientY > r.bottom + 20;
+    const p = fromEv(e);
+    const isEnd = dragI === 0 || dragI === arr.length - 1;
+    if (outside && !isEnd && arr.length > 2) { arr.splice(dragI, 1); dragI = -1; removed = true; ui.draw(); draw(); return; }
+    const lo = dragI > 0 ? arr[dragI - 1][0] + 0.01 : 0;
+    const hi = dragI < arr.length - 1 ? arr[dragI + 1][0] - 0.01 : 1;
+    arr[dragI] = [clamp(p[0], lo, hi), p[1]];
+    ui.draw(); draw();
+  });
+  const end = () => { if (dragI >= 0 || removed) commit('Gradationskurve'); dragI = -1; removed = false; };
+  cv.addEventListener('pointerup', end);
+  cv.addEventListener('pointercancel', end);
+  cv.addEventListener('dblclick', (e) => {
+    const i = hit(fromEv(e));
+    const arr = pts();
+    if (i > 0 && i < arr.length - 1) { arr.splice(i, 1); ui.draw(); draw(); commit('Gradationskurve'); }
+  });
+  return ui;
+}
+
+// ====================================================================== tools
+function setTool(t) {
+  if (S.tool === 'crop' && t !== 'crop') commit('Zuschnitt');
+  if (t === 'crop') S.cropBackup = clone(S.recipe.geometry);
+  S.tool = t;
+  stage.classList.toggle('pick', t === 'wb');
+  $('#overlay').classList.toggle('hidden', t !== 'crop');
+  updateToolButtons();
+  layout(); draw();
+}
+function updateToolButtons() {
+  $('#btn-crop').classList.toggle('active', S.tool === 'crop');
+  $('#btn-crop2')?.classList.toggle('active', S.tool === 'crop');
+  $('#btn-wb')?.classList.toggle('active', S.tool === 'wb');
+  $('#btn-before').classList.toggle('active', S.before);
+  $('#before-badge').classList.toggle('hidden', !S.before);
+}
+$('#btn-crop').addEventListener('click', () => setTool(S.tool === 'crop' ? null : 'crop'));
+$('#btn-before').addEventListener('click', () => { S.before = !S.before; updateToolButtons(); draw(); });
+
+// ---------------------------------------------------------------- white balance
+function sampleSource(u, v, rad = 3) {
+  const px = S.px;
+  const cx = Math.round(u * px.w - 0.5), cy = Math.round(v * px.h - 0.5);
+  const acc = [0, 0, 0]; let n = 0;
+  for (let y = cy - rad; y <= cy + rad; y++) for (let x = cx - rad; x <= cx + rad; x++) {
+    if (x < 0 || y < 0 || x >= px.w || y >= px.h) continue;
+    const i = (y * px.w + x) * 3;
+    acc[0] += H2F[px.rgb[i]]; acc[1] += H2F[px.rgb[i + 1]]; acc[2] += H2F[px.rgb[i + 2]]; n++;
+  }
+  return n ? acc.map((a) => a / n) : null;
+}
+function pickWB(e) {
+  const [U, V] = eventToOut(e);
+  const geo = displayGeo();
+  const [u, v] = outToSrc([U, V], geo, S.px.w, S.px.h);
+  if (u < 0 || v < 0 || u > 1 || v > 1) return;
+  const c = sampleSource(u, v);
+  if (!c || Math.max(...c) <= 0) return;
+  Object.assign(S.recipe, wbFromNeutral(c));
+  refreshControls(); draw(); commit('Weißabgleich (Pipette)');
+  setTool(null);
+}
+function sampleStats() {
+  const px = S.px, n = px.w * px.h, step = Math.max(1, Math.floor(n / 60000));
+  const out = [];
+  for (let i = 0; i < n; i += step) out.push([H2F[px.rgb[i * 3]], H2F[px.rgb[i * 3 + 1]], H2F[px.rgb[i * 3 + 2]]]);
+  return out;
+}
+function autoWB() {
+  const s = sampleStats();
+  const Y = (c) => 0.2627 * c[0] + 0.678 * c[1] + 0.0593 * c[2];
+  const ys = s.map(Y).sort((a, b) => a - b);
+  const lo = ys[Math.floor(ys.length * 0.2)], hi = ys[Math.floor(ys.length * 0.98)];
+  const acc = [0, 0, 0]; let n = 0;
+  for (const c of s) { const y = Y(c); if (y >= lo && y <= hi) { acc[0] += c[0]; acc[1] += c[1]; acc[2] += c[2]; n++; } }
+  if (!n) return;
+  Object.assign(S.recipe, wbFromNeutral(acc.map((a) => a / n)));
+  refreshControls(); draw(); commit('Weißabgleich (Auto)');
+}
+function autoTone() {
+  const m = wbMult(S.recipe.temp, S.recipe.tint);
+  const ys = sampleStats().map((c) => 0.2627 * c[0] * m[0] + 0.678 * c[1] * m[1] + 0.0593 * c[2] * m[2]).sort((a, b) => a - b);
+  const q = (p) => Math.max(1e-6, ys[Math.min(ys.length - 1, Math.floor(ys.length * p))]);
+  const raw = S.mode === 'raw';
+  const target = raw ? 0.12 : 0.16;
+  const ev = clamp(Math.log2(target / q(0.5)), -3, 4);
+  const k = 2 ** ev;
+  const p99 = q(0.995) * k, p05 = q(0.05) * k;
+  const r = S.recipe;
+  r.exposure = Math.round(ev * 100) / 100;
+  r.highlights = -Math.round(clamp((Math.log2(p99 / 0.18) - (raw ? 2.0 : 2.3)) * 35, 0, 80));
+  r.shadows = Math.round(clamp(Math.log2(0.012 / p05) * 12, 0, 60));
+  r.whites = 0; r.blacks = 0;
+  if (r.contrast === 0) r.contrast = raw ? 10 : 0;
+  if (r.vibrance === 0 && raw) r.vibrance = 10;
+  refreshControls(); draw(); commit('Auto-Tonwert');
+}
+
+// ---------------------------------------------------------------- crop / rotate
+function geoDims() { return orientedDims(S.recipe.geometry, S.px.w, S.px.h); }
+function cropValid(crop, angle) {
+  const [w1, h1] = geoDims();
+  const a = (angle * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
+  const [x, y, w, hh] = crop;
+  if (w <= 0 || hh <= 0 || x < -1e-6 || y < -1e-6 || x + w > 1 + 1e-6 || y + hh > 1 + 1e-6) return false;
+  for (const [px, py] of [[x, y], [x + w, y], [x, y + hh], [x + w, y + hh]]) {
+    const dx = px * w1 - w1 / 2, dy = py * h1 - h1 / 2;
+    const qx = c * dx + s * dy + w1 / 2, qy = -s * dx + c * dy + h1 / 2;
+    if (qx < -0.01 || qy < -0.01 || qx > w1 + 0.01 || qy > h1 + 0.01) return false;
+  }
+  return true;
+}
+function fitCrop(crop, angle) {
+  // shrink around centre until valid
+  if (cropValid(crop, angle)) return crop;
+  const [x, y, w, hh] = crop, cx = x + w / 2, cy = y + hh / 2;
+  let lo = 0, hi = 1;
+  for (let i = 0; i < 30; i++) {
+    const m = (lo + hi) / 2;
+    const c2 = [cx - (w * m) / 2, cy - (hh * m) / 2, w * m, hh * m];
+    if (cropValid(c2, angle)) lo = m; else hi = m;
+  }
+  let c2 = [cx - (w * lo) / 2, cy - (hh * lo) / 2, w * lo, hh * lo];
+  // if the centre itself is outside the rotated image, pull to centre
+  if (lo < 0.02) {
+    const cc = [0.5 - w / 2, 0.5 - hh / 2, w, hh];
+    return fitCrop(cc, angle);
+  }
+  return c2;
+}
+function aspectRatio() {
+  const v = $('#aspect')?.value || 'free';
+  if (v === 'free') return null;
+  const [w1, h1] = geoDims();
+  if (v === 'orig') return S.px.fullW / S.px.fullH * (S.recipe.geometry.rot % 2 ? (S.px.fullH / S.px.fullW) ** 2 : 1);
+  const r = parseFloat(v);
+  const g = S.recipe.geometry;
+  const curLandscape = g.crop[2] * w1 >= g.crop[3] * h1;
+  return curLandscape ? r : 1 / r;
+}
+function applyAspect() {
+  const ar = aspectRatio(); // pixel aspect w/h
+  if (!ar) return;
+  const g = S.recipe.geometry;
+  const [w1, h1] = geoDims();
+  let [x, y, w, hh] = g.crop;
+  const cx = x + w / 2, cy = y + hh / 2;
+  // keep area roughly, fit to ratio
+  let pw = w * w1, ph = hh * h1;
+  if (pw / ph > ar) pw = ph * ar; else ph = pw / ar;
+  w = pw / w1; hh = ph / h1;
+  g.crop = fitCrop([clamp(cx - w / 2, 0, 1 - w), clamp(cy - hh / 2, 0, 1 - hh), w, hh], g.angle);
+  refreshControls(); layout(); draw(); commit('Seitenverhältnis');
+}
+function swapAspect() {
+  const g = S.recipe.geometry;
+  const [w1, h1] = geoDims();
+  const [x, y, w, hh] = g.crop;
+  const cx = x + w / 2, cy = y + hh / 2;
+  let nw = (hh * h1) / w1, nh = (w * w1) / h1;
+  const s = Math.min(1, 1 / nw, 1 / nh);
+  nw *= s; nh *= s;
+  g.crop = fitCrop([clamp(cx - nw / 2, 0, 1 - nw), clamp(cy - nh / 2, 0, 1 - nh), nw, nh], g.angle);
+  refreshControls(); layout(); draw(); commit('Ausrichtung getauscht');
+}
+function rotate90(dir) {
+  const g = S.recipe.geometry;
+  const [x, y, w, hh] = g.crop;
+  if (dir > 0) { g.crop = [1 - y - hh, x, hh, w]; g.rot = (g.rot + 1) % 4; }
+  else { g.crop = [y, 1 - x - w, hh, w]; g.rot = (g.rot + 3) % 4; }
+  refreshControls(); layout(); draw(); commit(dir > 0 ? 'Drehen rechts' : 'Drehen links');
+}
+function flipH() {
+  const g = S.recipe.geometry;
+  g.flip = !g.flip;
+  if (g.rot % 2) g.rot = (g.rot + 2) % 4;
+  g.angle = -g.angle;
+  g.crop = [1 - g.crop[0] - g.crop[2], g.crop[1], g.crop[2], g.crop[3]];
+  refreshControls(); layout(); draw(); commit('Spiegeln');
+}
+
+// angle slider: keep crop inside (hook into the generic slider)
+const angleWatcher = () => {
+  if (!S.recipe) return;
+  const g = S.recipe.geometry;
+  const key = `${g.angle}`;
+  if (angleWatcher.last === key) return;
+  angleWatcher.last = key;
+  if (!cropValid(g.crop, g.angle)) {
+    const base = angleWatcher.baseCrop && angleWatcher.baseFor === S.id ? angleWatcher.baseCrop : g.crop;
+    g.crop = fitCrop(base.slice(), g.angle);
+  }
+};
+
+function drawCropOverlay() {
+  const svg = $('#overlay');
+  if (S.tool !== 'crop' || !S.px) { svg.innerHTML = ''; return; }
+  const sr = stage.getBoundingClientRect(), cr = canvas.getBoundingClientRect();
+  const ox = cr.left - sr.left, oy = cr.top - sr.top, W = cr.width, Hh = cr.height;
+  const [x, y, w, hh] = S.recipe.geometry.crop;
+  const X = ox + x * W, Y = oy + y * Hh, CW = w * W, CH = hh * Hh;
+  const NS = 'http://www.w3.org/2000/svg';
+  const el = (t, a) => { const e = document.createElementNS(NS, t); for (const k in a) e.setAttribute(k, a[k]); return e; };
+  svg.innerHTML = '';
+  const path = `M0 0H${sr.width}V${sr.height}H0Z M${X} ${Y}V${Y + CH}H${X + CW}V${Y}Z`;
+  svg.append(el('path', { d: path, class: 'shade', 'fill-rule': 'evenodd' }));
+  for (let i = 1; i < 3; i++) {
+    svg.append(el('line', { x1: X + (CW * i) / 3, y1: Y, x2: X + (CW * i) / 3, y2: Y + CH, class: 'grid-line' }));
+    svg.append(el('line', { x1: X, y1: Y + (CH * i) / 3, x2: X + CW, y2: Y + (CH * i) / 3, class: 'grid-line' }));
+  }
+  svg.append(el('rect', { x: X, y: Y, width: CW, height: CH, class: 'move', 'data-h': 'move' }));
+  svg.append(el('rect', { x: X, y: Y, width: CW, height: CH, class: 'frame', 'pointer-events': 'none' }));
+  const hs = [['nw', X, Y], ['n', X + CW / 2, Y], ['ne', X + CW, Y], ['e', X + CW, Y + CH / 2], ['se', X + CW, Y + CH], ['s', X + CW / 2, Y + CH], ['sw', X, Y + CH], ['w', X, Y + CH / 2]];
+  for (const [n, hx, hy] of hs) {
+    svg.append(el('rect', { x: hx - 6, y: hy - 6, width: 12, height: 12, class: 'handle', 'data-h': n, style: `cursor:${n}-resize` }));
+  }
+}
+
+(() => {
+  const svg = $('#overlay');
+  let st = null;
+  svg.addEventListener('pointerdown', (e) => {
+    const hnd = e.target.getAttribute?.('data-h');
+    if (!hnd) return;
+    e.preventDefault();
+    const cr = canvas.getBoundingClientRect();
+    st = { hnd, x: e.clientX, y: e.clientY, crop: S.recipe.geometry.crop.slice(), W: cr.width, H: cr.height };
+    svg.setPointerCapture(e.pointerId);
+  });
+  svg.addEventListener('pointermove', (e) => {
+    if (!st) return;
+    const g = S.recipe.geometry;
+    const dx = (e.clientX - st.x) / st.W, dy = (e.clientY - st.y) / st.H;
+    let [x, y, w, hh] = st.crop;
+    let x2 = x + w, y2 = y + hh;
+    const MIN = 0.03;
+    if (st.hnd === 'move') {
+      const nx = clamp(x + dx, 0, 1 - w), ny = clamp(y + dy, 0, 1 - hh);
+      // slide as far as allowed
+      let lo = 0, hi = 1;
+      const cand = (t) => [x + (nx - x) * t, y + (ny - y) * t, w, hh];
+      if (cropValid(cand(1), g.angle)) lo = 1;
+      else for (let i = 0; i < 20; i++) { const m = (lo + hi) / 2; if (cropValid(cand(m), g.angle)) lo = m; else hi = m; }
+      g.crop = cand(lo);
+    } else {
+      if (st.hnd.includes('w')) x = Math.min(x2 - MIN, x + dx);
+      if (st.hnd.includes('e')) x2 = Math.max(x + MIN, x2 + dx);
+      if (st.hnd.includes('n')) y = Math.min(y2 - MIN, y + dy);
+      if (st.hnd.includes('s')) y2 = Math.max(y + MIN, y2 + dy);
+      let nc = [x, y, x2 - x, y2 - y];
+      const ar = aspectRatio();
+      if (ar) {
+        const [w1, h1] = geoDims();
+        let pw = nc[2] * w1, ph = nc[3] * h1;
+        const edgeOnlyV = st.hnd === 'n' || st.hnd === 's';
+        const edgeOnlyH = st.hnd === 'e' || st.hnd === 'w';
+        if (edgeOnlyV) pw = ph * ar; else if (edgeOnlyH) ph = pw / ar; else if (pw / ph > ar) ph = pw / ar; else pw = ph * ar;
+        const nw = pw / w1, nh = ph / h1;
+        // anchor at the opposite side
+        const ax = st.hnd.includes('w') ? st.crop[0] + st.crop[2] - nw : edgeOnlyV ? st.crop[0] + st.crop[2] / 2 - nw / 2 : st.crop[0];
+        const ay = st.hnd.includes('n') ? st.crop[1] + st.crop[3] - nh : edgeOnlyH ? st.crop[1] + st.crop[3] / 2 - nh / 2 : st.crop[1];
+        nc = [ax, ay, nw, nh];
+      }
+      // interpolate from the start crop towards nc as far as valid
+      const s0 = st.crop;
+      const cand = (t) => s0.map((v, i) => v + (nc[i] - v) * t);
+      if (cropValid(nc, g.angle)) g.crop = nc;
+      else {
+        let lo = 0, hi = 1;
+        for (let i = 0; i < 20; i++) { const m = (lo + hi) / 2; if (cropValid(cand(m), g.angle)) lo = m; else hi = m; }
+        g.crop = cand(lo);
+      }
+    }
+    drawCropOverlay();
+  });
+  const end = () => { if (st) { st = null; rememberCrop(); } };
+  svg.addEventListener('pointerup', end);
+  svg.addEventListener('pointercancel', end);
+})();
+
+// ====================================================================== presets / copy-paste / reset
+const BUILTIN_PRESETS = [
+  { name: 'Kräftig', builtin: true, recipe: { contrast: 20, vibrance: 30, saturation: 5, clarity: 15, blacks: -10 } },
+  { name: 'Schatten & Lichter', builtin: true, recipe: { highlights: -60, shadows: 55, whites: 10, blacks: -5, clarity: 10 } },
+  { name: 'Schwarzweiß', builtin: true, recipe: { saturation: -100, vibrance: 0, contrast: 25, clarity: 15, hsl: { hue: Array(8).fill(0), sat: Array(8).fill(0), lum: [10, 15, 10, -10, -15, -30, -20, 0] } } },
+  { name: 'Matt / Film', builtin: true, recipe: { contrast: -10, saturation: -15, curve: { master: [[0, 0.07], [0.25, 0.22], [0.75, 0.8], [1, 0.95]] }, grain: { amount: 20, size: 30 }, grading: { shadows: { h: 195, s: 18, l: 0 }, highlights: { h: 40, s: 12, l: 0 } } } },
+  { name: 'Warm & weich', builtin: true, recipe: { temp: 15, tint: 5, contrast: -10, clarity: -10, vibrance: 15, vignette: { amount: -15, midpoint: 50, feather: 70 } } },
+];
+
+async function loadPresets() {
+  try { S.presets = await api('/api/presets'); } catch { S.presets = []; }
+  renderPresets();
+}
+function renderPresets() {
+  const ul = $('#presets'); ul.innerHTML = '';
+  for (const p of [...BUILTIN_PRESETS, ...S.presets]) {
+    const li = h('li', { title: p.builtin ? 'Vorgabe' : 'Eigene Vorgabe' }, h('span', {}, p.name));
+    if (!p.builtin) {
+      const x = h('span', { class: 'x', title: 'Löschen' }, '✕');
+      x.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        S.presets = S.presets.filter((q) => q !== p);
+        await api('/api/presets', { method: 'PUT', json: S.presets });
+        renderPresets();
+      });
+      li.append(x);
+    }
+    li.addEventListener('click', () => applyPartial(p.recipe, `Vorgabe: ${p.name}`, !p.builtin));
+    ul.append(li);
+  }
+}
+function applyPartial(part, label, full) {
+  if (!S.recipe) return;
+  const geo = clone(S.recipe.geometry);
+  const r = full ? defaultRecipe(S.mode) : clone(S.recipe);
+  deepAssign(r, clone(part));
+  r.geometry = geo;
+  S.recipe = mergeRecipe(r, S.mode);
+  refreshControls(); draw(); commit(label);
+}
+function deepAssign(d, s) {
+  for (const [k, v] of Object.entries(s)) {
+    if (v && typeof v === 'object' && !Array.isArray(v) && d[k] && typeof d[k] === 'object') deepAssign(d[k], v);
+    else d[k] = v;
+  }
+}
+function withoutGeometry(r) { const c = clone(r); delete c.geometry; return c; }
+
+$('#btn-preset-save').addEventListener('click', async () => {
+  if (!S.recipe) return;
+  const name = prompt('Name der Vorgabe:');
+  if (!name) return;
+  S.presets.push({ name, recipe: withoutGeometry(S.recipe) });
+  await api('/api/presets', { method: 'PUT', json: S.presets });
+  renderPresets();
+  toast(`Vorgabe „${name}“ gespeichert.`);
+});
+function copySettings() {
+  if (!S.recipe) return;
+  S.clipboard = withoutGeometry(S.recipe);
+  localStorage.setItem('darkroom-clipboard', JSON.stringify(S.clipboard));
+  toast('Einstellungen kopiert (ohne Zuschnitt).');
+}
+function pasteSettings() {
+  const c = S.clipboard || JSON.parse(localStorage.getItem('darkroom-clipboard') || 'null');
+  if (!c || !S.recipe) { toast('Nichts zum Einfügen.'); return; }
+  applyPartial(c, 'Einstellungen eingefügt', true);
+}
+$('#btn-copy').addEventListener('click', copySettings);
+$('#btn-paste').addEventListener('click', pasteSettings);
+$('#btn-reset').addEventListener('click', () => {
+  if (!S.recipe) return;
+  S.recipe = defaultRecipe(S.mode);
+  refreshControls(); layout(); draw(); commit('Alles zurückgesetzt');
+});
+
+// ====================================================================== save
+function modal(content) {
+  const m = $('#modal'), box = $('#modal-box');
+  box.innerHTML = '';
+  if (!content) { m.classList.add('hidden'); return; }
+  box.append(...content);
+  m.classList.remove('hidden');
+}
+$('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal' && !S.saving) modal(null); });
+
+function saveDialog() {
+  if (!S.recipe || S.saving) return;
+  if (S.tool === 'crop') setTool(null);
+  const fmt = h('select', {}, h('option', { value: 'jpeg' }, 'JPEG (sRGB)'), h('option', { value: 'tiff' }, 'TIFF 16 Bit (sRGB)'));
+  const q = h('input', { type: 'range', min: 60, max: 100, value: localStorage.getItem('darkroom-q') || 95 });
+  const ql = h('span', {}, q.value);
+  q.addEventListener('input', () => { ql.textContent = q.value; });
+  const repl = h('input', { type: 'checkbox', checked: S.info?.editId ? true : false });
+  fmt.value = localStorage.getItem('darkroom-fmt') || 'jpeg';
+  const qrow = h('div', { class: 'field row gap' }, h('span', { style: 'width:70px' }, 'Qualität'), q, ql);
+  const syncQ = () => qrow.classList.toggle('hidden', fmt.value !== 'jpeg');
+  fmt.addEventListener('change', syncQ); syncQ();
+  const go = h('button', { class: 'primary' }, 'Speichern');
+  const cancel = h('button', { onclick: () => modal(null) }, 'Abbrechen');
+  const status = h('div', { class: 'hint' });
+  go.addEventListener('click', async () => {
+    localStorage.setItem('darkroom-q', q.value);
+    localStorage.setItem('darkroom-fmt', fmt.value);
+    S.saving = true; go.disabled = true; cancel.disabled = true;
+    status.innerHTML = '<span class="spinner"></span> Wird in voller Auflösung entwickelt und hochgeladen…';
+    try {
+      const res = await api(`/api/export/${S.id}`, { method: 'POST', json: { recipe: S.recipe, format: fmt.value, quality: +q.value, replacePrevious: repl.checked } });
+      S.info.saved = clone(S.recipe); S.info.editId = res.editId; S.info.savedAt = new Date().toISOString(); S.info.draft = null;
+      updateSaveInfo();
+      modal(null);
+      const link = S.status?.publicUrl ? ` · <a href="${S.status.publicUrl}/photos/${res.editId}" target="_blank" rel="noopener">In Immich öffnen</a>` : '';
+      toast(`Gespeichert (${res.width}×${res.height}, ${res.seconds}s)${link}${res.warnings?.length ? '<br>Hinweise: ' + res.warnings.join('; ') : ''}`, { html: true, ms: 9000 });
+      api(`/api/draft/${S.id}`, { method: 'PUT', json: { recipe: null } }).catch(() => {});
+    } catch (e) {
+      status.textContent = 'Fehler: ' + e.message;
+      go.disabled = false; cancel.disabled = false;
+    } finally { S.saving = false; }
+  });
+  modal([
+    h('h3', {}, 'In Immich speichern'),
+    h('div', { class: 'hint' }, 'Das Original bleibt unverändert. Die Bearbeitung wird als neues Foto hochgeladen und mit dem Original gestapelt (Bearbeitung oben). Alben, Favorit und EXIF-Daten werden übernommen.'),
+    h('div', { class: 'field row gap' }, h('span', { style: 'width:70px' }, 'Format'), fmt),
+    qrow,
+    S.info?.editId ? h('label', { class: 'field check' }, repl, h('span', {}, 'Vorherige gespeicherte Bearbeitung ersetzen (wandert in den Immich-Papierkorb)')) : null,
+    status,
+    h('div', { class: 'actions' }, cancel, go),
+  ].filter(Boolean));
+}
+$('#btn-save').addEventListener('click', saveDialog);
+
+// ====================================================================== keyboard
+document.addEventListener('keydown', (e) => {
+  const tag = document.activeElement?.tagName;
+  const typing = tag === 'INPUT' && document.activeElement.type !== 'range' || tag === 'SELECT' || tag === 'TEXTAREA';
+  const mod = e.ctrlKey || e.metaKey;
+  if (e.key === 'Escape') {
+    if (!$('#modal').classList.contains('hidden')) { if (!S.saving) modal(null); return; }
+    if (S.tool === 'crop') { S.recipe.geometry = S.cropBackup; S.tool = null; setTool(null); refreshControls(); return; }
+    if (S.tool) { setTool(null); return; }
+  }
+  if (S.view !== 'develop' || typing) return;
+  if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); gotoHistory(S.hIndex + (e.shiftKey ? 1 : -1)); return; }
+  if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); gotoHistory(S.hIndex + 1); return; }
+  if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); saveDialog(); return; }
+  if (mod && e.shiftKey && e.key.toLowerCase() === 'c') { e.preventDefault(); copySettings(); return; }
+  if (mod && e.shiftKey && e.key.toLowerCase() === 'v') { e.preventDefault(); pasteSettings(); return; }
+  if (mod) return;
+  if (e.key === '\\') { S.before = !S.before; updateToolButtons(); draw(); }
+  else if (e.key === 'r' || e.key === 'R') setTool(S.tool === 'crop' ? null : 'crop');
+  else if (e.key === 'Enter' && S.tool === 'crop') setTool(null);
+  else if (e.key === 'w' || e.key === 'W') setTool(S.tool === 'wb' ? null : 'wb');
+  else if (e.key === 'z' || e.key === 'Z') toggleZoom();
+  else if (e.key === 'g' || e.key === 'G') location.hash = '#/';
+  else if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && tag !== 'INPUT') {
+    const items = S.lib.items;
+    const i = items.findIndex((a) => a.id === S.id);
+    const j = i + (e.key === 'ArrowRight' ? 1 : -1);
+    if (i >= 0 && j >= 0 && j < items.length) location.hash = `#/edit/${items[j].id}`;
+  }
+});
+
+// ====================================================================== init
+function init() {
+  try { R = new Renderer(canvas); }
+  catch (e) { document.body.innerHTML = `<p style="padding:40px">${e.message}</p>`; return; }
+  buildPanels();
+  // keep crop valid when the angle slider moves
+  const angleCtl = controlsByPath['geometry.angle'];
+  const origRefresh = angleCtl.refresh;
+  angleCtl.refresh = () => { angleWatcher(); origRefresh(); if (S.tool === 'crop') drawCropOverlay(); };
+  new ResizeObserver(() => { layout(); draw(); }).observe(stage);
+  checkStatus();
+  loadAlbums();
+  loadPresets();
+  route();
+  if (!location.hash.startsWith('#/edit/')) loadGrid(true);
+}
+init();

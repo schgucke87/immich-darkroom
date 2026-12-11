@@ -1,0 +1,8 @@
+{
+  "name": "immich-darkroom-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test:e2e": "node tests/e2e.mjs"
+  }
+}

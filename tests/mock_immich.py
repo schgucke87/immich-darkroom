@@ -1,0 +1,160 @@
+"""Minimal Immich v3.4 API mock for end-to-end tests (not a full server).
+
+Usage: MOCK_DIR=/path/with/images uvicorn tests.mock_immich:app --port 2283
+"""
+import hashlib, io, json, os, uuid, base64
+from datetime import datetime, timezone
+from pathlib import Path
+from fastapi import FastAPI, Request, HTTPException, Form, UploadFile, File
+from fastapi.responses import Response, JSONResponse
+
+app = FastAPI()
+KEY = os.environ.get("MOCK_KEY", "test-key")
+ASSETS, ALBUMS, STACKS, META = {}, {}, {}, {}
+LOG = []
+
+def now(): return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+def add_asset(name, data, created="2023-05-01T10:00:00.000Z", fav=False):
+    aid = str(uuid.uuid4())
+    ASSETS[aid] = {"id": aid, "originalFileName": name, "data": data, "type": "IMAGE",
+        "checksum": base64.b64encode(hashlib.sha1(data).digest()).decode(), "fileCreatedAt": created,
+        "fileModifiedAt": created, "localDateTime": created, "isFavorite": fav, "isTrashed": False,
+        "stackId": None, "albums": set(), "exifInfo": {"make": "Test", "model": "Cam", "description": ""}}
+    return aid
+
+@app.middleware("http")
+async def auth(request: Request, call_next):
+    if request.headers.get("x-api-key") != KEY:
+        return JSONResponse({"message": "Invalid API key"}, status_code=401)
+    LOG.append(f"{request.method} {request.url.path}")
+    return await call_next(request)
+
+def dto(a):
+    st = STACKS.get(a["stackId"]) if a["stackId"] else None
+    return {k: v for k, v in a.items() if k not in ("data", "albums", "stackId")} | {
+        "originalMimeType": "image/jpeg", "width": 100, "height": 100, "ownerId": "u1", "thumbhash": None,
+        "stack": {"id": st["id"], "primaryAssetId": st["primaryAssetId"], "assetCount": len(st["assets"])} if st else None}
+
+@app.on_event("startup")
+def load():
+    d = Path(os.environ.get("MOCK_DIR", "."))
+    for i, f in enumerate(sorted(d.iterdir())):
+        if f.is_file():
+            add_asset(f.name, f.read_bytes(), created=f"2023-05-{i+1:02d}T10:00:00.000Z", fav=(i == 0))
+    ids = list(ASSETS)
+    ALBUMS["a1"] = {"id": str(uuid.uuid4()), "albumName": "Urlaub", "assets": set(ids[:1])}
+    for aid in ids[:1]: ASSETS[aid]["albums"].add(ALBUMS["a1"]["id"])
+
+@app.get("/api/server/version")
+def version(): return {"major": 3, "minor": 4, "patch": 2}
+
+@app.get("/api/users/me")
+def me(): return {"id": "u1", "name": "Test", "email": "t@example.com"}
+
+@app.post("/api/search/smart")
+def smart(): return JSONResponse({"message": "Smart search is not enabled"}, status_code=400)
+
+@app.post("/api/search/metadata")
+async def search(req: Request):
+    b = await req.json()
+    items = [a for a in ASSETS.values() if not a["isTrashed"]]
+    if b.get("originalFileName"): items = [a for a in items if b["originalFileName"].lower() in a["originalFileName"].lower()]
+    if b.get("albumIds"): items = [a for a in items if set(b["albumIds"]) & {al["id"] for al in ALBUMS.values() if a["id"] in al["assets"]}]
+    if b.get("isFavorite"): items = [a for a in items if a["isFavorite"]]
+    items.sort(key=lambda a: a["fileCreatedAt"], reverse=True)
+    page, size = b.get("page", 1), b.get("size", 100)
+    chunk = items[(page - 1) * size: page * size]
+    return {"albums": {"items": [], "count": 0, "total": 0, "facets": []}, "assets": {"items": [dto(a) for a in chunk], "count": len(chunk), "total": len(items), "facets": [], "nextPage": str(page + 1) if page * size < len(items) else None, "nextCursor": None}}
+
+@app.get("/api/albums")
+def albums(assetId: str | None = None):
+    return [{"id": al["id"], "albumName": al["albumName"], "assetCount": len(al["assets"]), "updatedAt": now(), "albumThumbnailAssetId": None}
+            for al in ALBUMS.values() if not assetId or assetId in al["assets"]]
+
+def get(aid):
+    if aid not in ASSETS: raise HTTPException(404, "not found")
+    return ASSETS[aid]
+
+@app.get("/api/assets/{aid}")
+def asset(aid: str): return dto(get(aid))
+
+@app.get("/api/assets/{aid}/original")
+def original(aid: str): return Response(get(aid)["data"], media_type="application/octet-stream")
+
+THUMBS = {}
+@app.get("/api/assets/{aid}/thumbnail")
+def thumbnail(aid: str, size: str = "thumbnail"):
+    a = get(aid)
+    if aid not in THUMBS:
+        import sys; sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+        from app import engine as E
+        dec = E.decode_bytes(a["data"], a["originalFileName"])
+        p = E.resize_long(dec.img, 400)
+        THUMBS[aid] = E.to_jpeg(E.render(p, E.blur_maps(p), dec.mode, E.default_recipe(dec.mode), spatial=False), 80)
+    return Response(THUMBS[aid], media_type="image/jpeg")
+
+@app.post("/api/assets")
+async def upload(assetData: UploadFile = File(...), fileCreatedAt: str = Form(...), fileModifiedAt: str = Form(...),
+                 filename: str = Form(None), metadata: str = Form(None), deviceAssetId: str = Form(None), deviceId: str = Form(None)):
+    data = await assetData.read()
+    aid = add_asset(filename or assetData.filename, data, created=fileCreatedAt)
+    if metadata:
+        for it in json.loads(metadata): META[(aid, it["key"])] = it["value"]
+    return JSONResponse({"id": aid, "status": "created"}, status_code=201)
+
+@app.put("/api/assets/copy")
+async def copy(req: Request):
+    b = await req.json()
+    s, t = get(b["sourceId"]), get(b["targetId"])
+    if b.get("albums", True):
+        for al in ALBUMS.values():
+            if s["id"] in al["assets"]: al["assets"].add(t["id"])
+    if b.get("favorite", True): t["isFavorite"] = s["isFavorite"]
+    return Response(status_code=204)
+
+@app.put("/api/assets/{aid}")
+async def update(aid: str, req: Request):
+    b = await req.json(); a = get(aid)
+    if "description" in b: a["exifInfo"]["description"] = b["description"]
+    if "isFavorite" in b: a["isFavorite"] = b["isFavorite"]
+    return dto(a)
+
+@app.post("/api/stacks")
+async def stack(req: Request):
+    ids = (await req.json())["assetIds"]
+    assert len(ids) >= 2
+    for st in list(STACKS.values()):
+        if st["primaryAssetId"] in ids:
+            ids += [x for x in st["assets"] if x not in ids]; del STACKS[st["id"]]
+    sid = str(uuid.uuid4())
+    STACKS[sid] = {"id": sid, "primaryAssetId": ids[0], "assets": ids}
+    for st in STACKS.values():
+        if st["id"] != sid: st["assets"] = [x for x in st["assets"] if x not in ids]
+    for i in ids: get(i)["stackId"] = sid
+    return JSONResponse({"id": sid, "primaryAssetId": ids[0], "assets": [dto(get(i)) for i in ids]}, status_code=201)
+
+@app.get("/api/stacks/{sid}")
+def get_stack(sid: str):
+    st = STACKS[sid]
+    return {"id": sid, "primaryAssetId": st["primaryAssetId"], "assets": [dto(get(i)) for i in st["assets"]]}
+
+@app.delete("/api/assets")
+async def delete(req: Request):
+    for i in (await req.json())["ids"]: get(i)["isTrashed"] = True
+    return Response(status_code=204)
+
+@app.get("/api/assets/{aid}/metadata/{key}")
+def meta_get(aid: str, key: str):
+    if (aid, key) not in META: raise HTTPException(404, "Asset metadata not found")
+    return {"key": key, "value": META[(aid, key)], "updatedAt": now()}
+
+@app.put("/api/assets/{aid}/metadata")
+async def meta_put(aid: str, req: Request):
+    for it in (await req.json())["items"]: META[(aid, it["key"])] = it["value"]
+    return [{"key": k[1], "value": v, "updatedAt": now()} for k, v in META.items() if k[0] == aid]
+
+@app.get("/mock/state")
+def state():
+    return {"assets": {k: dto(v) | {"albums": [al["albumName"] for al in ALBUMS.values() if k in al["assets"]], "size": len(v["data"])} for k, v in ASSETS.items()},
+            "stacks": STACKS, "meta": {f"{a}:{k}": v for (a, k), v in META.items()}, "log": LOG[-50:]}

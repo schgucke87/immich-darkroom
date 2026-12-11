@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Immich Darkroom</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='13' fill='%23222' stroke='%23e8a33d' stroke-width='3'/><circle cx='16' cy='16' r='5' fill='%23e8a33d'/></svg>">
+<link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+<header id="topbar">
+  <div class="brand"><span class="logo"></span>Darkroom</div>
+  <nav class="modes">
+    <button data-view="library" class="mode-btn">Bibliothek</button>
+    <button data-view="develop" class="mode-btn">Entwickeln</button>
+  </nav>
+  <div id="dev-tools" class="tools hidden">
+    <span id="file-name" class="file-name"></span>
+    <button id="btn-undo" title="Rückgängig (Strg+Z)">↶</button>
+    <button id="btn-redo" title="Wiederholen (Strg+Umschalt+Z)">↷</button>
+    <span class="sep"></span>
+    <button id="btn-crop" class="tool-btn" title="Zuschneiden & Ausrichten (R)">⛶ Zuschneiden</button>
+    <button id="btn-before" class="tool-btn" title="Vorher/Nachher (\)">◐ Vorher</button>
+    <span class="sep"></span>
+    <button id="btn-fit" title="Einpassen (Z)">Einpassen</button>
+    <button id="btn-100" title="100 % (Z)">1:1</button>
+    <span id="zoom-label" class="muted"></span>
+    <span class="sep"></span>
+    <button id="btn-save" class="primary" title="In Immich speichern (Strg+S)">In Immich speichern</button>
+  </div>
+  <div id="conn" class="conn" title="Verbindung zu Immich"></div>
+</header>
+
+<main>
+  <!-- ======================= LIBRARY ======================= -->
+  <section id="library" class="view">
+    <aside class="side">
+      <input id="search" type="search" placeholder="Suchen (Dateiname / Smart Search)…">
+      <div class="side-title">Sammlung</div>
+      <ul id="collections">
+        <li data-coll="all" class="active">Alle Fotos</li>
+        <li data-coll="fav">★ Favoriten</li>
+      </ul>
+      <div class="side-title">Alben</div>
+      <ul id="albums"></ul>
+    </aside>
+    <div class="grid-wrap" id="grid-wrap">
+      <div id="grid" class="grid"></div>
+      <div id="grid-more" class="grid-more"></div>
+    </div>
+  </section>
+
+  <!-- ======================= DEVELOP ======================= -->
+  <section id="develop" class="view hidden">
+    <aside class="side left">
+      <details open class="panel">
+        <summary>Vorgaben</summary>
+        <div class="panel-body">
+          <ul id="presets" class="list"></ul>
+          <div class="row gap">
+            <button id="btn-preset-save" class="small">+ Aktuelle speichern</button>
+          </div>
+        </div>
+      </details>
+      <details open class="panel">
+        <summary>Verlauf</summary>
+        <div class="panel-body"><ul id="history" class="list history"></ul></div>
+      </details>
+      <div class="panel-body row gap wrap">
+        <button id="btn-copy" class="small" title="Einstellungen kopieren (Strg+Umschalt+C)">Kopieren</button>
+        <button id="btn-paste" class="small" title="Einstellungen einfügen (Strg+Umschalt+V)">Einfügen</button>
+        <button id="btn-reset" class="small" title="Alles zurücksetzen">Zurücksetzen</button>
+      </div>
+      <div id="save-info" class="panel-body muted small-text"></div>
+    </aside>
+
+    <div id="stage" class="stage">
+      <canvas id="canvas"></canvas>
+      <img id="tile" class="tile hidden" alt="">
+      <svg id="overlay" class="overlay hidden"></svg>
+      <div id="stage-msg" class="stage-msg hidden"></div>
+      <div id="before-badge" class="badge hidden">Vorher</div>
+    </div>
+
+    <aside class="side right" id="right">
+      <div class="histo-wrap">
+        <canvas id="histogram" width="512" height="160"></canvas>
+        <div id="exif" class="exif"></div>
+      </div>
+      <div id="panels"></div>
+    </aside>
+  </section>
+</main>
+
+<div id="modal" class="modal hidden"><div class="modal-box" id="modal-box"></div></div>
+<div id="toast" class="toast hidden"></div>
+
+<script type="module" src="/static/js/app.js"></script>
+</body>
+</html>

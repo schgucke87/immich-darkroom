@@ -1,0 +1,477 @@
+"""Immich Darkroom - web app for developing / editing photos stored in Immich."""
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import json
+import logging
+import math
+import os
+import secrets
+import shutil
+import struct
+import subprocess
+import tempfile
+import time
+import uuid
+from collections import OrderedDict
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+from fastapi import Body, FastAPI, HTTPException, Request
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
+
+from . import engine as E
+from .immich import Immich, ImmichError, from_env
+
+log = logging.getLogger("darkroom")
+logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
+
+DATA = Path(os.environ.get("DATA_DIR", "/data"))
+PROXY_SIZE = int(os.environ.get("PROXY_SIZE", "2048"))
+CACHE_MB = int(os.environ.get("CACHE_MB", "2000"))
+MEM_IMAGES = int(os.environ.get("MEM_IMAGES", "2"))
+APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
+META_KEY = "darkroom"
+STATIC = Path(__file__).resolve().parent.parent / "static"
+
+(DATA / "originals").mkdir(parents=True, exist_ok=True)
+(DATA / "drafts").mkdir(parents=True, exist_ok=True)
+
+app = FastAPI(title="Immich Darkroom")
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=4)
+immich: Immich | None = None
+
+
+@app.on_event("startup")
+async def _startup():
+    global immich
+    immich = from_env()
+
+
+@app.on_event("shutdown")
+async def _shutdown():
+    if immich:
+        await immich.close()
+
+
+# ------------------------------------------------------------------ auth
+@app.middleware("http")
+async def basic_auth(request: Request, call_next):
+    if APP_PASSWORD and request.url.path != "/healthz":
+        hdr = request.headers.get("authorization", "")
+        ok = False
+        if hdr.startswith("Basic "):
+            try:
+                _, pw = base64.b64decode(hdr[6:]).decode().split(":", 1)
+                ok = secrets.compare_digest(pw, APP_PASSWORD)
+            except Exception:
+                ok = False
+        if not ok:
+            return Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="Darkroom"'})
+    try:
+        return await call_next(request)
+    except ImmichError as e:
+        return JSONResponse({"error": str(e)}, status_code=502 if e.status >= 500 else e.status)
+
+
+@app.exception_handler(ImmichError)
+async def _immich_error(_req, e: ImmichError):
+    return JSONResponse({"error": str(e)}, status_code=502 if e.status >= 500 else e.status)
+
+
+# ------------------------------------------------------------------ image cache
+class Loaded:
+    def __init__(self, asset: dict, dec: E.Decoded):
+        self.asset = asset
+        self.img = dec.img
+        self.mode = dec.mode
+        self._maps = None
+        self._proxy = None
+        self.lock = asyncio.Lock()
+
+    @property
+    def maps(self):
+        if self._maps is None:
+            self._maps = E.blur_maps(self.img)
+        return self._maps
+
+    def proxy_payload(self) -> bytes:
+        if self._proxy is None:
+            p = E.resize_long(self.img, PROXY_SIZE)
+            m = E.blur_maps(p)
+            h, w = p.shape[:2]
+            qw, qh = max(1, math.ceil(w / 4)), max(1, math.ceil(h / 4))
+            import cv2
+
+            c = cv2.resize(m["c"], (qw, qh), interpolation=cv2.INTER_AREA)
+            b = cv2.resize(m["b"], (qw, qh), interpolation=cv2.INTER_AREA)
+            parts = [
+                np.ascontiguousarray(p, np.float16).tobytes(),
+                np.ascontiguousarray(m["t"], np.float16).tobytes(),
+                np.ascontiguousarray(c, np.float16).tobytes(),
+                np.ascontiguousarray(b, np.float16).tobytes(),
+            ]
+            H, W = self.img.shape[:2]
+            header = {"w": w, "h": h, "qw": qw, "qh": qh, "mode": self.mode, "fullW": W, "fullH": H}
+            offs, pos = {}, 0
+            for name, part in zip(("rgb", "t", "c", "b"), parts):
+                offs[name] = pos
+                pos += len(part)
+            header["offsets"] = offs
+            hj = json.dumps(header).encode()
+            hj += b" " * ((-len(hj) - 8) % 4)
+            self._proxy = b"DRK1" + struct.pack("<I", len(hj)) + hj + b"".join(parts)
+        return self._proxy
+
+
+_mem: "OrderedDict[str, Loaded]" = OrderedDict()
+_loading: dict[str, asyncio.Lock] = {}
+
+
+def _orig_path(asset: dict) -> Path:
+    ext = asset.get("originalFileName", "x.bin").rsplit(".", 1)[-1].lower()[:8]
+    key = asset.get("checksum") or asset["id"]
+    name = hashlib.sha1(key.encode()).hexdigest()
+    return DATA / "originals" / f"{asset['id']}-{name[:12]}.{ext}"
+
+
+def _trim_disk_cache():
+    files = sorted((DATA / "originals").glob("*"), key=lambda p: p.stat().st_atime)
+    total = sum(p.stat().st_size for p in files)
+    while files and total > CACHE_MB * 1024 * 1024:
+        p = files.pop(0)
+        total -= p.stat().st_size
+        p.unlink(missing_ok=True)
+
+
+async def original_bytes(asset: dict) -> bytes:
+    path = _orig_path(asset)
+    if path.exists():
+        os.utime(path)
+        return path.read_bytes()
+    data = await immich.download_original(asset["id"])
+    tmp = path.with_suffix(".part")
+    tmp.write_bytes(data)
+    tmp.replace(path)
+    _trim_disk_cache()
+    return data
+
+
+async def load(asset_id: str) -> Loaded:
+    if asset_id in _mem:
+        _mem.move_to_end(asset_id)
+        return _mem[asset_id]
+    lock = _loading.setdefault(asset_id, asyncio.Lock())
+    async with lock:
+        if asset_id in _mem:
+            return _mem[asset_id]
+        asset = await immich.asset(asset_id)
+        if asset.get("type") != "IMAGE":
+            raise HTTPException(400, "Nur Fotos können bearbeitet werden")
+        data = await original_bytes(asset)
+        t = time.time()
+        dec = await run_in_threadpool(E.decode_bytes, data, asset.get("originalFileName", ""))
+        log.info("decoded %s (%s) in %.1fs", asset_id, dec.mode, time.time() - t)
+        ld = Loaded(asset, dec)
+        _mem[asset_id] = ld
+        while len(_mem) > MEM_IMAGES:
+            _mem.popitem(last=False)
+        return ld
+
+
+# ------------------------------------------------------------------ drafts / presets
+def _draft_path(asset_id: str) -> Path:
+    if not all(c in "0123456789abcdef-" for c in asset_id.lower()):
+        raise HTTPException(400, "bad id")
+    return DATA / "drafts" / f"{asset_id}.json"
+
+
+def read_draft(asset_id: str):
+    p = _draft_path(asset_id)
+    return json.loads(p.read_text()) if p.exists() else None
+
+
+# ------------------------------------------------------------------ API
+@app.get("/healthz")
+async def healthz():
+    return {"ok": True}
+
+
+@app.get("/api/status")
+async def status():
+    try:
+        v = await immich.version()
+        me = await immich.me()
+        public = os.environ.get("IMMICH_PUBLIC_URL") or os.environ.get("IMMICH_URL", "")
+        public = public.rstrip("/").removesuffix("/api")
+        return {"ok": True, "immich": v, "user": {"name": me.get("name")}, "publicUrl": public}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def _slim(a: dict) -> dict:
+    return {
+        "id": a["id"],
+        "name": a.get("originalFileName"),
+        "mime": a.get("originalMimeType"),
+        "favorite": a.get("isFavorite"),
+        "w": a.get("width"),
+        "h": a.get("height"),
+        "date": a.get("localDateTime") or a.get("fileCreatedAt"),
+        "stack": (a.get("stack") or {}).get("assetCount") if a.get("stack") else None,
+        "raw": E.is_raw_name(a.get("originalFileName") or ""),
+        "thumbhash": a.get("thumbhash"),
+    }
+
+
+@app.post("/api/search")
+async def search(body: dict = Body(...)):
+    page = int(body.get("page") or 1)
+    size = min(int(body.get("size") or 100), 250)
+    q = (body.get("query") or "").strip()
+    base = {"page": page, "size": size, "type": "IMAGE"}
+    if body.get("albumId"):
+        base["albumIds"] = [body["albumId"]]
+    if body.get("favorites"):
+        base["isFavorite"] = True
+    res = None
+    if q:
+        try:
+            res = await immich.search_smart({**base, "query": q})
+        except ImmichError:
+            res = None  # smart search unavailable (no ML) -> filename search
+        if res is None or not res["assets"]["items"]:
+            res = await immich.search_metadata({**base, "originalFileName": q, "order": "desc"})
+    else:
+        res = await immich.search_metadata({**base, "order": "desc"})
+    assets = res["assets"]
+    return {"items": [_slim(a) for a in assets["items"]], "nextPage": assets.get("nextPage")}
+
+
+@app.get("/api/albums")
+async def albums():
+    al = await immich.albums()
+    al.sort(key=lambda a: a.get("updatedAt") or "", reverse=True)
+    return [
+        {"id": a["id"], "name": a.get("albumName"), "count": a.get("assetCount"), "thumb": a.get("albumThumbnailAssetId")}
+        for a in al
+    ]
+
+
+@app.get("/api/thumb/{asset_id}")
+async def thumb(asset_id: str, size: str = "thumbnail"):
+    if size not in ("thumbnail", "preview", "fullsize"):
+        size = "thumbnail"
+    r = await immich.stream_thumbnail(asset_id, size)
+    if r.status_code >= 400:
+        await r.aclose()
+        raise HTTPException(r.status_code, "thumbnail unavailable")
+    headers = {"Cache-Control": "private, max-age=86400"}
+    return StreamingResponse(
+        r.aiter_bytes(), media_type=r.headers.get("content-type", "image/jpeg"), headers=headers,
+        background=BackgroundTask(r.aclose),
+    )
+
+
+@app.get("/api/asset/{asset_id}")
+async def asset_info(asset_id: str):
+    a = await immich.asset(asset_id)
+    meta = await immich.get_metadata(asset_id, META_KEY) or {}
+    source_id = meta.get("sourceId")
+    if source_id:  # this is an edit we produced -> open the source instead
+        return {"redirect": source_id, "editOf": source_id}
+    draft = read_draft(asset_id)
+    exif = a.get("exifInfo") or {}
+    return {
+        "asset": _slim(a),
+        "exif": {k: exif.get(k) for k in ("make", "model", "lensModel", "fNumber", "exposureTime", "iso", "focalLength", "dateTimeOriginal")},
+        "saved": meta.get("recipe"),
+        "editId": meta.get("editId"),
+        "savedAt": meta.get("savedAt"),
+        "draft": draft,
+    }
+
+
+@app.get("/api/proxy/{asset_id}")
+async def proxy(asset_id: str):
+    ld = await load(asset_id)
+    data = await run_in_threadpool(ld.proxy_payload)
+    return Response(data, media_type="application/octet-stream", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/tile/{asset_id}")
+async def tile(asset_id: str, body: dict = Body(...)):
+    """Render part of the output at (close to) full resolution - used for the
+    100% view.  region = [x0,y0,x1,y1] in output-normalised coords, scale =
+    output pixels per full-res pixel (<=1)."""
+    ld = await load(asset_id)
+    recipe = E.merge_recipe(body.get("recipe"), ld.mode)
+    scale = float(min(1.0, max(0.05, body.get("scale", 1.0))))
+    H, W = ld.img.shape[:2]
+    ow, oh = E.output_size(W, H, recipe["geometry"], scale)
+    x0, y0, x1, y1 = body["region"]
+    reg = (
+        max(0, int(math.floor(x0 * ow))), max(0, int(math.floor(y0 * oh))),
+        min(ow, int(math.ceil(x1 * ow))), min(oh, int(math.ceil(y1 * oh))),
+    )
+    if (reg[2] - reg[0]) * (reg[3] - reg[1]) > 9_000_000 or reg[2] <= reg[0] or reg[3] <= reg[1]:
+        raise HTTPException(400, "region too large")
+
+    def work():
+        y = E.render_parallel(ld.img, ld.maps, ld.mode, recipe, scale=scale, region=reg)
+        return E.to_jpeg(y, 92)
+
+    async with ld.lock:
+        jpg = await run_in_threadpool(work)
+    return Response(
+        jpg, media_type="image/jpeg",
+        headers={"X-Region": json.dumps([reg[0] / ow, reg[1] / oh, reg[2] / ow, reg[3] / oh]), "Cache-Control": "no-store"},
+    )
+
+
+@app.put("/api/draft/{asset_id}")
+async def put_draft(asset_id: str, body: dict = Body(...)):
+    p = _draft_path(asset_id)
+    if body.get("recipe") is None:
+        p.unlink(missing_ok=True)
+    else:
+        p.write_text(json.dumps(body["recipe"]))
+    return {"ok": True}
+
+
+@app.get("/api/presets")
+async def get_presets():
+    p = DATA / "presets.json"
+    return json.loads(p.read_text()) if p.exists() else []
+
+
+@app.put("/api/presets")
+async def put_presets(body: list = Body(...)):
+    (DATA / "presets.json").write_text(json.dumps(body))
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ export
+def _exiftool_copy(src: bytes, src_name: str, dst: bytes, dst_ext: str, w: int, h: int, uid: str) -> bytes:
+    """Copy EXIF/XMP/GPS from the original into the rendered file."""
+    if not shutil.which("exiftool"):
+        return dst
+    with tempfile.TemporaryDirectory() as td:
+        sp = Path(td) / ("src." + src_name.rsplit(".", 1)[-1].lower())
+        dp = Path(td) / ("out." + dst_ext)
+        sp.write_bytes(src)
+        dp.write_bytes(dst)
+        cmd = [
+            "exiftool", "-q", "-q", "-overwrite_original", "-m",
+            "-TagsFromFile", str(sp),
+            "-all:all", "--ICC_Profile:all", "--ThumbnailImage", "--PreviewImage", "--JpgFromRaw",
+            "--OtherImage", "--MakerNotes:all", "--Orientation",
+            "-Orientation=1", "-n",
+            f"-ExifImageWidth={w}", f"-ExifImageHeight={h}",
+            "-Software=Immich Darkroom",
+            f"-ImageUniqueID={uid}",
+            str(dp),
+        ]
+        r = subprocess.run(cmd, capture_output=True, timeout=120)
+        if r.returncode != 0:
+            log.warning("exiftool failed: %s", r.stderr.decode()[:300])
+            return dst
+        return dp.read_bytes()
+
+
+@app.post("/api/export/{asset_id}")
+async def export(asset_id: str, body: dict = Body(...)):
+    ld = await load(asset_id)
+    a = ld.asset
+    recipe = E.merge_recipe(body.get("recipe"), ld.mode)
+    fmt = body.get("format", "jpeg")
+    quality = int(body.get("quality", 95))
+    replace_previous = bool(body.get("replacePrevious", True))
+    t0 = time.time()
+
+    # unique per export: Immich de-duplicates by checksum, and an identical
+    # re-export could otherwise resolve to an earlier (trashed) edit
+    uid = uuid.uuid4().hex
+
+    def work():
+        y = E.render_parallel(ld.img, ld.maps, ld.mode, recipe, scale=1.0)
+        h, w = y.shape[:2]
+        if fmt == "tiff":
+            out, ext, mime = E.to_tiff16(y), "tif", "image/tiff"
+        else:
+            out, ext, mime = E.to_jpeg(y, quality, comment=f"darkroom:{uid}"), "jpg", "image/jpeg"
+        src = _orig_path(a).read_bytes() if _orig_path(a).exists() else None
+        if src:
+            out = _exiftool_copy(src, a.get("originalFileName", "x.jpg"), out, ext, w, h, uid)
+        return out, ext, mime, w, h
+
+    async with ld.lock:
+        if not _orig_path(a).exists():
+            await original_bytes(a)
+        out, ext, mime, w, h = await run_in_threadpool(work)
+    log.info("rendered %s %dx%d in %.1fs", asset_id, w, h, time.time() - t0)
+
+    stem = (a.get("originalFileName") or "photo").rsplit(".", 1)[0]
+    filename = f"{stem}_edit.{ext}"
+    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    prev = (await immich.get_metadata(asset_id, META_KEY)) or {}
+    up = await immich.upload(
+        out, filename, mime,
+        file_created_at=a.get("fileCreatedAt") or now,
+        file_modified_at=now,
+        metadata=[{"key": META_KEY, "value": {"sourceId": asset_id, "savedAt": now}}],
+    )
+    new_id = up["id"]
+    if up.get("status") == "duplicate":
+        log.info("upload was a duplicate of %s", new_id)
+
+    warnings = []
+
+    async def step(name, coro):
+        try:
+            return await coro
+        except Exception as e:  # keep going, report
+            log.warning("%s failed: %s", name, e)
+            warnings.append(f"{name}: {e}")
+
+    # albums, favourite, shared links from the original
+    await step("copy", immich.copy_asset(asset_id, new_id))
+    if a.get("exifInfo", {}).get("description"):
+        await step("description", immich.update_asset(new_id, {"description": a["exifInfo"]["description"]}))
+
+    # stack: edit on top, original (and its former stack mates) below
+    prev_edit = prev.get("editId") if replace_previous and prev.get("editId") != new_id else None
+    ids = [new_id, asset_id]
+    stack = a.get("stack")
+    if stack and stack.get("id"):
+        st = await step("stack read", immich.stack(stack["id"]))
+        if st:
+            for m in st.get("assets", []):
+                if m["id"] not in ids and m["id"] != prev_edit:
+                    ids.append(m["id"])
+    await step("stack", immich.create_stack(ids))
+    if prev_edit:
+        await step("trash previous edit", immich.trash([prev_edit]))
+
+    await step(
+        "metadata",
+        immich.put_metadata(asset_id, META_KEY, {"recipe": recipe, "editId": new_id, "savedAt": now}),
+    )
+    _draft_path(asset_id).unlink(missing_ok=True)
+    return {"ok": True, "editId": new_id, "width": w, "height": h, "seconds": round(time.time() - t0, 1), "warnings": warnings}
+
+
+# ------------------------------------------------------------------ static
+@app.get("/")
+async def index():
+    return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
