@@ -438,3 +438,56 @@ export function mergeDialog(ids) {
     hdrBox, panoBox, prog, status,
     h('div', { class: 'actions' }, close, go))]);
 }
+
+// ---------------------------------------------------------------- AI denoise -> "…-Enhanced-NR.dng" per photo
+export async function denoiseDialog(ids, { current = false } = {}) {
+  const { h } = C;
+  let inf;
+  try { inf = await C.api('/api/denoise'); } catch (e) { C.toast(e.message, { error: true }); return; }
+  const amt = h('input', { type: 'range', min: 0, max: 100, value: +(localStorage.getItem('darkroom-nr') || 50) });
+  const al = h('span', { class: 'num' }, amt.value);
+  amt.addEventListener('input', () => { al.textContent = amt.value; });
+  const st = h('input', { type: 'checkbox', checked: true });
+  const prog = h('div', { class: 'progress hidden' }, h('div', { class: 'bar' }));
+  const dev = inf.device === 'gpu' ? 'Grafikkarte (CUDA)' : 'Prozessor (CPU – kann pro Foto einige Minuten dauern)';
+  const status = h('div', { class: 'hint' }, inf.available
+    ? `Erzeugt pro Foto ein neues DNG „…-Enhanced-NR.dng“ in Immich, das wie ein RAW weiterbearbeitet wird (Einstellungen werden übernommen). Rechnet auf: ${dev}.`
+    : `Nicht verfügbar: ${inf.reason}`);
+  const go = h('button', { class: 'primary', disabled: !inf.available }, ids.length > 1 ? `${ids.length} Fotos entrauschen` : 'Entrauschen');
+  const close = h('button', {}, 'Abbrechen');
+  let timer = 0;
+  close.addEventListener('click', () => { clearTimeout(timer); C.modal(null); });
+  go.addEventListener('click', async () => {
+    localStorage.setItem('darkroom-nr', amt.value);
+    go.disabled = true; amt.disabled = true; st.disabled = true;
+    if (current) await C.saveDraft?.(); // settings carried over to the new file
+    let job;
+    try { job = await C.api('/api/denoise', { method: 'POST', json: { ids, strength: +amt.value, stack: st.checked } }); } catch (e) { go.disabled = false; C.toast(e.message, { error: true }); return; }
+    prog.classList.remove('hidden');
+    close.textContent = 'Im Hintergrund weiter';
+    const poll = async () => {
+      try { job = await C.api(`/api/merge/${job.id}`); } catch (e) { status.textContent = e.message; return; }
+      prog.firstChild.style.width = `${Math.round(job.progress * 100)}%`;
+      status.textContent = job.state === 'failed' ? `Fehlgeschlagen: ${job.error}` : `${job.step}${job.device === 'gpu' ? ' (GPU)' : job.device === 'cpu' ? ' (CPU)' : ''}`;
+      if (job.state === 'done') {
+        prog.firstChild.style.width = '100%';
+        status.textContent = job.total > 1 ? `Fertig: ${job.total} Fotos entrauscht.` : `Fertig: ${job.name} ist in Immich.`;
+        close.textContent = 'Schließen';
+        const open = h('button', { class: 'primary' }, 'Öffnen');
+        open.addEventListener('click', () => { C.modal(null); C.openEdit(job.newIds[0]); });
+        go.replaceWith(open);
+        C.reload?.();
+        return;
+      }
+      if (job.state === 'failed') { close.textContent = 'Schließen'; return; }
+      timer = setTimeout(poll, 1000);
+    };
+    poll();
+  });
+  C.modal([h('div', { class: 'merge-dialog settings' },
+    h('h3', {}, `KI-Entrauschen · ${ids.length} ${ids.length === 1 ? 'Foto' : 'Fotos'}`),
+    h('div', { class: 'field' }, h('span', {}, 'Stärke'), amt, al),
+    h('label', { class: 'check' }, st, h('span', {}, 'Mit dem Original stapeln')),
+    prog, status,
+    h('div', { class: 'actions' }, close, go))]);
+}

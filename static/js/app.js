@@ -2,7 +2,7 @@ import { Renderer, parseProxy } from './shader.js';
 import { initTools } from './tools.js';
 import { outToSrc, srcToOut, geoMatrix, applyH } from './geo.js';
 import { initLocal } from './local.js';
-import { initManage, renderKeywords, keywordsDialog, exportDialog, compareView, mergeDialog, loadTags, tagName } from './manage.js';
+import { initManage, renderKeywords, keywordsDialog, exportDialog, compareView, mergeDialog, denoiseDialog, loadTags, tagName } from './manage.js';
 import {
   defaultRecipe, mergeRecipe, clone, curveLut, wbMult, wbFromNeutral, isDefaultCurve,
   HSL_NAMES, HSL_COLORS,
@@ -604,6 +604,7 @@ function updateSelBar() {
   $('#sel-kw').disabled = !n;
   $('#sel-export').disabled = !n;
   $('#sel-merge').disabled = n < 2;
+  $('#sel-denoise').disabled = !n;
   $('#sel-compare').disabled = n < 2 || n > 4;
   $('#sel-compare').title = n > 4 ? 'Bis zu 4 Fotos vergleichen' : 'Ausgewählte Fotos nebeneinander vergleichen (C)';
 }
@@ -646,6 +647,7 @@ $('#sel-compare').addEventListener('click', () => { if (S.sel.size >= 2) compare
 $('#sel-kw').addEventListener('click', () => { if (S.sel.size) keywordsDialog([...S.sel]); });
 $('#sel-export').addEventListener('click', () => { if (S.sel.size) exportDialog([...S.sel]); });
 $('#sel-merge').addEventListener('click', () => { if (S.sel.size >= 2) mergeDialog([...S.sel]); });
+$('#sel-denoise').addEventListener('click', () => { if (S.sel.size) denoiseDialog([...S.sel]); });
 initManage({
   api, h, $, modal, toast, setFlags, items: () => S.lib.items, saveDraft: () => saveDraftNow(), reload: () => loadGrid(true),
   openEdit: (id) => { S.navDir = 1; S.openedVia = null; location.hash = `#/edit/${id}`; },
@@ -1721,7 +1723,8 @@ function buildPanels() {
     slider('sharpen.amount', 'Betrag', 0, 150, 1, { signed: false }),
     slider('sharpen.radius', 'Radius', 0.5, 3, 0.1, { signed: false }),
     slider('sharpen.masking', 'Maskieren', 0, 100, 1, { signed: false }),
-    h('div', { class: 'sub' }, 'Rauschreduzierung'),
+    h('div', { class: 'sub' }, 'Rauschreduzierung', h('button', { class: 'small', title: 'KI-Rauschentfernung: neues DNG in Immich (wie „Entrauschen“ in Lightroom)',
+      onclick: () => S.id && denoiseDialog([S.id], { current: true }) }, 'KI-Entrauschen…')),
     slider('nr.luma', 'Luminanz', 0, 100, 1, { signed: false }),
     slider('nr.color', 'Farbe', 0, 100, 1, { signed: false }),
   ], resetGroup(['sharpen', 'nr'], 'Details zurückgesetzt')), 'detail'));

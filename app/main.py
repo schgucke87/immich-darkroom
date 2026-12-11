@@ -28,6 +28,7 @@ from starlette.concurrency import run_in_threadpool
 from . import engine as E
 from . import lens as LZ
 from . import merge as MG
+from . import denoise as DN
 from .auth import Auth, safe_next, slow_fail
 from .cleanup import Cleanup
 from .geotag import DawarichError, Geotagger
@@ -1503,7 +1504,7 @@ class Merges:
         self.lock = asyncio.Lock()
 
     def public(self, j: dict) -> dict:
-        return {k: j[k] for k in ("id", "kind", "state", "progress", "step", "error", "newId", "name")}
+        return {k: j.get(k) for k in ("id", "kind", "state", "progress", "step", "error", "newId", "name", "newIds", "done", "total", "device")}
 
     def start(self, kind: str, ids: list[str], opts: dict) -> dict:
         for k in [k for k, j in self.jobs.items() if time.time() - j["t"] > 7200]:
@@ -1518,7 +1519,7 @@ class Merges:
         async with self.lock:  # one merge at a time (memory)
             j["state"] = "running"
             try:
-                await self._run(j, ids, opts)
+                await (self._denoise(j, ids, opts) if j["kind"] == "denoise" else self._run(j, ids, opts))
                 j.update(state="done", progress=1.0, step="Fertig")
             except Exception as e:
                 log.exception("merge failed")
@@ -1614,6 +1615,76 @@ class Merges:
             log.warning("merge post-processing: %s", e)
 
 
+    async def _denoise(self, j: dict, ids: list[str], opts: dict):
+        """One new DNG per photo ("…-Enhanced-NR.dng"), stacked with it; the
+        photo's develop settings are carried over as a draft."""
+        src_ids = list(dict.fromkeys([await _original_of(i) for i in ids]))
+        j.update(total=len(src_ids), done=0, newIds=[], device=DN.info().get("device"))
+        for n, sid in enumerate(src_ids):
+            a = await immich.asset(sid)
+            base = n / len(src_ids)
+            span = 1 / len(src_ids)
+
+            def prog(f, t="", base=base, span=span, n=n):
+                j["progress"] = round(base + span * (0.1 + 0.75 * float(f)), 3)
+                j["step"] = f"Foto {n + 1} von {len(src_ids)}: {t or 'Entrauschen…'}"
+
+            prog(0, "wird geladen…")
+            data = await original_bytes(a)
+            dec = await run_in_threadpool(E.decode_bytes, data, a.get("originalFileName", ""))
+            out = await run_in_threadpool(DN.denoise, dec.img, float(opts.get("strength", 50)), prog)
+            j["device"] = DN.info().get("device")
+            del dec
+            h, w = out.shape[:2]
+            prog(1, "DNG wird geschrieben…")
+            dng = await run_in_threadpool(MG.write_dng, out)
+            del out
+            src = _orig_path(a)
+            if not src.exists():
+                await original_bytes(a)
+            rx = a.get("exifInfo") or {}
+            extra = [f"-EXIF:LensModel={rx['lensModel']}"] if rx.get("lensModel") else []
+            dng = await run_in_threadpool(_exif_into_dng, src.read_bytes(), a.get("originalFileName", "x.jpg"), dng, w, h, True, extra)
+            stem = (a.get("originalFileName") or "photo").rsplit(".", 1)[0]
+            name = f"{stem}-Enhanced-NR.dng"
+            now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            up = await immich.upload(dng, name, "image/x-adobe-dng", file_created_at=a.get("fileCreatedAt") or now, file_modified_at=now,
+                                     metadata=[{"key": META_KEY, "value": {"merged": {"kind": "denoise", "sources": [sid], "savedAt": now, "options": opts}}}])
+            new_id = up["id"]
+            j["newIds"].append(new_id)
+            j.update(newId=new_id, name=name)
+            try:
+                await immich.copy_asset(sid, new_id)
+                if tids := [t["id"] for t in a.get("tags") or []]:
+                    await immich.tags_assign(tids, [new_id])
+                upd = {k: rx[k] for k in ("description", "rating") if rx.get(k) not in (None, "")}
+                if rx.get("latitude") is not None and rx.get("longitude") is not None:
+                    upd |= {"latitude": rx["latitude"], "longitude": rx["longitude"]}
+                if upd:
+                    await immich.update_asset(new_id, upd)
+                if opts.get("stack", True):
+                    # on top of the photo's stack, keeping what is already in it
+                    mates = []
+                    if (a.get("stack") or {}).get("id"):
+                        st = await immich.stack(a["stack"]["id"])
+                        mates = [m["id"] for m in st.get("assets", []) if m["id"] not in (sid, new_id) and not m.get("isTrashed")]
+                    await immich.create_stack([new_id, sid] + mates)
+                    _stacks_changed()
+            except ImmichError as e:
+                log.warning("denoise post-processing: %s", e)
+            # development continues on the new file: the photo's settings (raw
+            # sources), with the manual noise reduction off like in Lightroom
+            rec = None
+            if E.is_raw_name(a.get("originalFileName") or ""):
+                d = read_draft(sid)
+                meta = await immich.get_metadata(sid, META_KEY) or {}
+                rec = (d or {}).get("recipe") or meta.get("recipe")
+            rec = E.merge_recipe(rec, "raw")
+            rec["nr"] = {"luma": 0, "color": 0}
+            _draft_path(new_id).write_text(json.dumps({"draftV": 2, "recipe": rec, "editId": None}))
+            j["done"] = n + 1
+
+
 merges = Merges()
 
 
@@ -1634,6 +1705,23 @@ async def merge_start(body: dict = Body(...)):
         opts |= {"projection": o.get("projection") if o.get("projection") in ("spherical", "cylindrical", "perspective") else "spherical",
                  "autoCrop": bool(o.get("autoCrop", True))}
     return merges.start(kind, ids, opts)
+
+
+@app.get("/api/denoise")
+async def denoise_info():
+    return DN.info()
+
+
+@app.post("/api/denoise")
+async def denoise_start(body: dict = Body(...)):
+    ids = [i for i in body.get("ids") or [] if isinstance(i, str)][:500]
+    if not ids:
+        raise HTTPException(400, "no photos")
+    inf = DN.info()
+    if not inf["available"]:
+        raise HTTPException(503, inf["reason"])
+    opts = {"strength": max(0, min(100, float(body.get("strength", 50)))), "stack": bool(body.get("stack", True))}
+    return merges.start("denoise", ids, opts)
 
 
 @app.get("/api/merge/{jid}")

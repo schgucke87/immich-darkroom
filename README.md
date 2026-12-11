@@ -16,6 +16,26 @@ Sie greift über die Immich-API auf deine Bibliothek zu. Das **Original bleibt i
 - **Color Grading** (Schatten / Mitteltöne / Lichter / Global, Überblendung, Abgleich)
 - **Details:** Schärfen (Betrag, Radius, Maskieren), Rauschreduzierung Luminanz/Farbe, sichtbar in der 1:1-Ansicht (vom Server in voller Auflösung berechnet)
 - **Effekte:** Vignette, Körnung
+- **Objektivkorrekturen:** Profile aus der lensfun-Datenbank (Verzeichnung, chromatische Aberration,
+  Vignettierung; Objektiv wird aus den EXIF-Daten erkannt oder von Hand gewählt) und manuelle
+  Korrektur (Verzeichnung, Vignettierung, Farbsäume)
+- **Transformieren:** Vertikal, Horizontal, Drehen, Seitenverhältnis, Skalieren, Versatz und
+  **Upright** (Ausgleichen, Vertikal, Auto, Voll) – erkennt Linien im Bild und richtet stürzende Linien auf
+- **Masken:** bis zu 8 lokale Korrekturen – linearer Verlauf, radialer Verlauf, Pinsel (Malen/Radieren,
+  Größe, weiche Kante, Fluss), umkehren, Luminanzbereich, 12 Regler je Maske (Belichtung bis Tönung)
+- **Reparieren:** Bereichsreparatur mit Heilen oder Stempeln (bis zu 32 Stellen, Quelle wird
+  automatisch gesucht und lässt sich verschieben)
+- **Bewerten:** Sterne 1–5, Favorit (♥), Ablehnen (✕) – in Immich gespeichert, auch für die Versionen
+- **Clipping-Warnung:** Lichter rot, Tiefen blau (Taste `J` oder die Dreiecke im Histogramm)
+- **Vergleichen:** 2–4 Fotos nebeneinander, Zoom und Verschieben gekoppelt, bewerten per Taste
+- **Stichwörter & Beschreibung** (Immich-Tags, mit Hierarchie „Urlaub/Italien“) für einzelne Fotos
+  oder die ganze Auswahl, Filter nach Stichwort
+- **Exportieren / Herunterladen:** JPEG oder TIFF 16 Bit oder das Original, lange Kante, Qualität,
+  Wasserzeichen, Standort entfernen; mehrere Fotos als ZIP. Metadaten (EXIF, GPS, Stichwörter,
+  Beschreibung, Bewertung) kommen mit.
+- **Zusammenfügen:** HDR aus Belichtungsreihen und Panoramen – als neues lineares DNG in Immich
+- **KI-Entrauschen:** neuronales Netz (SCUNet) auf der NVIDIA-Grafikkarte oder dem Prozessor,
+  Ergebnis als „…-Enhanced-NR.dng“ wie in Lightroom
 - **Zuschneiden & Ausrichten:** freies und festes Seitenverhältnis, Gerade-Ausrichten mit automatischer Begrenzung, 90°-Drehen, Spiegeln
 - Vorher/Nachher, Verlauf mit Rückgängig/Wiederholen, Vorgaben (eigene speichern), Einstellungen kopieren/einfügen, Histogramm mit Clipping-Anzeige
 - Automatische Entwürfe: Ungespeicherte Änderungen bleiben pro Foto erhalten, auch nach einem
@@ -41,6 +61,62 @@ Sie greift über die Immich-API auf deine Bibliothek zu. Das **Original bleibt i
   eingeben (legt das Album an).
 - **Beim Bearbeiten:** Der Bereich **Alben** zeigt, in welchen Alben das Foto ist; „×“ entfernt
   es, „+ Zu Album hinzufügen…“ fügt Original und alle Versionen hinzu.
+
+## Bewerten, Vergleichen, Stichwörter, Exportieren
+
+- **Bewerten** in der Bibliothek (Maus über dem Foto oder Auswahl) und beim Entwickeln mit den
+  Tasten `1`–`5`, `0` (keine Sterne), `P` (Favorit), `X` (ablehnen), `U` (zurücksetzen) oder über
+  „★ Bewerten…“. Filter „Markierung“: ohne abgelehnte, nur Favoriten, nur abgelehnte.
+- **Vergleichen:** 2–4 Fotos auswählen → „Vergleichen“ (oder `C`). Mausrad/Doppelklick/Pinch zoomt,
+  Ziehen verschiebt – in allen Fotos gleichzeitig („Zoom koppeln“). `←`/`→` wählt das aktive Foto,
+  `1`–`5`/`P`/`X` bewertet es, `Enter` öffnet es zum Bearbeiten, `Esc` schließt.
+- **Stichwörter:** beim Entwickeln links im Bereich „Stichwörter & Beschreibung“ (Enter fügt hinzu,
+  × entfernt, die Beschreibung wird beim Verlassen des Feldes gespeichert). Für viele Fotos:
+  auswählen → „Stichwörter…“ (hinzufügen, entfernen, Beschreibung ersetzen). Gespeicherte
+  Darkroom-Versionen bekommen die Stichwörter, die Beschreibung und die Bewertung des Originals.
+- **Exportieren:** auswählen → „Exportieren…“, oder beim Entwickeln im Speichern-Menü
+  „Exportieren / Herunterladen …“ (`Strg+Umschalt+E`, nimmt den aktuellen, auch ungespeicherten Stand).
+  Entwickelt wird auf dem Server in voller Auflösung, danach startet der Download.
+
+## Zusammenfügen: HDR und Panorama
+
+Fotos auswählen → „Zusammenfügen…“:
+
+- **HDR** (2–9 Belichtungen): richtet aus der Hand fotografierte Reihen automatisch aus
+  (Merkmalspunkte + Homografie), bestimmt die Belichtungsunterschiede aus den Bildern selbst und
+  verrechnet sie gewichtet im linearen Raum. „Geisterbilder entfernen“ (Niedrig/Mittel/Hoch) nimmt
+  bewegte Bereiche nur aus der mittleren Belichtung. Beim ersten Öffnen wird Auto-Tonwert angewendet.
+- **Panorama** (2–60 Fotos): Projektion Kugel, Zylinder oder Perspektivisch, Belichtungsausgleich
+  zwischen den Fotos, weiche Übergänge, automatisch zuschneiden. Das Objektivprofil wird vorher
+  angewendet (empfohlen).
+
+Das Ergebnis ist ein **lineares DNG** (16 Bit, Rec.2020, mit dem vollen Dynamikumfang) mit den
+EXIF-Daten des mittleren Fotos. Es wird in Immich hochgeladen (HDR auf Wunsch gestapelt mit der
+Reihe) und lässt sich wie ein RAW entwickeln. Die Ausgangsfotos bleiben unverändert.
+
+## KI-Entrauschen
+
+Beim Entwickeln unter *Details → Rauschreduzierung → „KI-Entrauschen…“* oder für mehrere Fotos
+in der Bibliothek („Entrauschen…“). Wie in Lightroom entsteht pro Foto ein neues DNG
+„NAME-Enhanced-NR.dng“, gestapelt über dem Original; die Entwicklungseinstellungen werden
+übernommen (die manuelle Rauschreduzierung steht dann auf 0). Die Stärke regelt, wie viel vom
+Ergebnis des Netzes verwendet wird.
+
+Verwendet wird **SCUNet** (Real-Noise-Modell, Apache-2.0, Kai Zhang et al.), das beim Bauen des
+Images aus den offiziellen Gewichten nach ONNX umgewandelt wird (`tools/denoise_model/`).
+Gerechnet wird mit onnxruntime:
+
+- **Standard-Image** (`:latest`): auf dem Prozessor. Funktioniert überall, braucht für ein
+  24-MP-Foto aber mehrere Minuten (läuft im Hintergrund).
+- **CUDA-Image** (`:latest-cuda`): auf einer NVIDIA-Grafikkarte, deutlich schneller. Gebaut mit
+  CUDA 12, damit auch Pascal-Karten wie die **GTX 1050 (2 GB)** laufen. Auf Unraid:
+  1. Plugin **Nvidia-Driver** installieren (für GTX 10xx einen Treiber bis Version 580 wählen).
+  2. Im Container: Repository `ghcr.io/schgucke87/immich-darkroom:latest-cuda`,
+     *Extra Parameters* `--runtime=nvidia`, Variable `NVIDIA_VISIBLE_DEVICES` = GPU-ID aus dem Plugin.
+  3. `DENOISE_GPU_MB` (Standard 1500) begrenzt den Grafikspeicher; bei 2 GB so lassen.
+
+  Klappt der Start auf der Grafikkarte nicht, rechnet Darkroom automatisch auf dem Prozessor
+  weiter; der Grund steht im Container-Log („CUDA session failed“).
 
 ## Schnelles Laden
 
@@ -176,7 +252,8 @@ in den Immich-Metadaten, also auch solche, die vor dieser Funktion gespeichert w
 ### 1. Image bauen lassen (einmalig)
 
 Repository nach GitHub pushen. Der Workflow `.github/workflows/docker.yml` baut das Image automatisch
-und legt es als `ghcr.io/schgucke87/immich-darkroom:latest` ab.
+und legt es als `ghcr.io/schgucke87/immich-darkroom:latest` ab, dazu die Variante mit
+GPU-Unterstützung fürs KI-Entrauschen als `:latest-cuda` (siehe „KI-Entrauschen“).
 Ist das Repository privat, stelle das Paket in GitHub unter *Packages → Package settings* auf
 „public“ oder hinterlege auf Unraid einen Registry-Login.
 
@@ -184,7 +261,8 @@ Ist das Repository privat, stelle das Paket in GitHub unter *Packages → Packag
 
 Immich → Kontoeinstellungen → API-Schlüssel → Neuer Schlüssel. Nötige Rechte:
 `asset.read`, `asset.view`, `asset.download`, `asset.upload`, `asset.update`, `asset.delete`,
-`asset.copy`, `album.read`, `stack.read`, `stack.create`, `user.read`.
+`asset.copy`, `album.read`, `stack.read`, `stack.create`, `user.read` und für Stichwörter
+`tag.read`, `tag.create`, `tag.asset`.
 
 ### 3. Container anlegen
 
@@ -206,6 +284,9 @@ Danach: *Docker → Add Container → Template: immich-darkroom*.
 | `CACHE_MB` | Platz für zwischengespeicherte Originale in `/data` |
 | `PROXY_CACHE_MB` | Platz für fertige Vorschauen in `/data/proxies` (Standard 1500, je 3–12 MB) |
 | `MEM_IMAGES` | Anzahl entwickelter Bilder im RAM (je ca. 0,5–1 GB) |
+| `DENOISE_DEVICE` | `auto` (Grafikkarte, wenn vorhanden) oder `cpu` |
+| `DENOISE_GPU_MB` | Obergrenze des Grafikspeichers fürs KI-Entrauschen (Standard 1500) |
+| `NVIDIA_VISIBLE_DEVICES` | nur `:latest-cuda`: GPU-ID oder `all` (zusätzlich `--runtime=nvidia`) |
 
 Alternativ mit Docker Compose: siehe `docker-compose.yml`.
 
@@ -232,6 +313,14 @@ zum Schließen des Browsers (höchstens 12 Stunden). „Abmelden“ steht oben r
 | `\` | Vorher/Nachher |
 | `R` | Zuschneiden (Enter = übernehmen, Esc = abbrechen) |
 | `W` | Weißabgleich-Pipette |
+| `M` / `Q` | Masken / Reparieren |
+| `O` | Maskenüberlagerung ein/aus |
+| `[` / `]` | Pinsel- bzw. Reparaturgröße |
+| `Entf` | Ausgewählte Maske / Stelle löschen |
+| `J` | Clipping-Warnung |
+| `1`–`5`, `0`, `P`, `X`, `U` | Sterne, keine Sterne, Favorit, Ablehnen, zurücksetzen (auch in der Bibliothek) |
+| `C` | Vergleichen (Bibliothek, 2–4 Fotos ausgewählt) |
+| `Strg+Umschalt+E` | Exportieren / Herunterladen |
 | `Z` / Doppelklick | Einpassen ↔ 1:1 |
 | `←` / `→` | Vorheriges / nächstes Foto |
 | `Strg+S` | In Immich speichern |
@@ -296,6 +385,9 @@ Navy). Die Farben stehen als CSS-Variablen oben in `static/css/app.css`.
 Browser (WebGL2-Vorschau)  ⇄  FastAPI-Backend (Python)  ⇄  Immich-API
                                ├─ rawpy/LibRaw: RAW → linear Rec.2020 (float)
                                ├─ numpy/OpenCV: identische Pipeline in voller Auflösung
+                               ├─ lensfun: Objektivprofile
+                               ├─ OpenCV: HDR/Panorama (merge.py), Upright
+                               ├─ onnxruntime (CPU/CUDA): KI-Entrauschen (denoise.py)
                                └─ exiftool: Metadaten übernehmen
 ```
 
@@ -314,10 +406,15 @@ python tests/parity_check.py /tmp/parity                # Vergleich
 
 `tests/mock_immich.py` ist ein kleiner Immich-Ersatz (API v3.4) für End-to-End-Tests
 (`tests/e2e.mjs` am Desktop, `tests/mobile.mjs` mit Handy-Emulation und Touch-Gesten,
-`tests/versions.mjs` für Versionen/Duplikate, `tests/batch.mjs` für Entwürfe/Hintergrund-Speichern/Übertragen, `tests/touch.mjs` für Touch-Gesten im Desktop-Layout, `tests/geotag.mjs` mit `tests/mock_dawarich.py` für Geotagging).
+`tests/versions.mjs` für Versionen/Duplikate, `tests/batch.mjs` für Entwürfe/Hintergrund-Speichern/Übertragen, `tests/touch.mjs` für Touch-Gesten im Desktop-Layout, `tests/geotag.mjs` mit `tests/mock_dawarich.py` für Geotagging, `tests/library.mjs` für Filter und
+Alben, `tests/flags.mjs` für Bewertungen und Clipping, `tests/optics.mjs` für Objektiv/Transformieren,
+`tests/local.mjs` für Masken und Reparieren, `tests/manage.mjs` für Vergleichen, Stichwörter und
+Export, `tests/merge.mjs` für HDR/Panorama (Testmaterial aus `tests/make_merge_set.py`) und
+`tests/denoise.mjs` fürs KI-Entrauschen – dafür reicht jedes ONNX-Modell mit Eingang N×3×256×256
+in `DENOISE_MODEL`).
 
 ## Grenzen / Ideen für später
 
-- Keine lokalen Masken (Pinsel, Verlauf, KI-Motiv-/Himmelsmaske)
-- Keine Objektivkorrektur (lensfun) und keine Bereichsreparatur
+- Keine KI-Masken (Motiv, Himmel, Personen) – nur Verlauf, Radial, Pinsel und Luminanzbereich
+- Keine Kameraprofile/Kalibrierung und kein Softproof
 - Export nur in sRGB
