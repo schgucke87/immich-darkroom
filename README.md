@@ -109,6 +109,30 @@ zum Schließen des Browsers (höchstens 12 Stunden). „Abmelden“ steht oben r
 
 Regler: **Doppelklick** setzt zurück, auf den Zahlenwert klicken für eine exakte Eingabe.
 
+## Auf dem Handy / Tablet
+
+Auf schmalen Bildschirmen (und Handys im Querformat) schaltet Darkroom automatisch auf eine
+Touch-Ansicht im Stil mobiler Foto-Apps um:
+
+- **Bild oben, Regler unten:** Eine Leiste am unteren Rand wählt den Bereich –
+  Vorgaben (inkl. Verlauf, Kopieren/Einfügen), Zuschnitt, Auto, Licht, Farbe, Mischer (HSL),
+  Grading, Effekte, Details, Kurve. Nochmal auf den aktiven Bereich tippen klappt die Regler
+  weg (mehr Platz fürs Bild). Im Querformat stehen die Regler rechts.
+- **Regler:** irgendwo auf der Zeile waagerecht wischen (senkrecht scrollt), **Doppeltippen**
+  setzt zurück.
+- **Bild:** zwei Finger zoomen, **Doppeltippen** wechselt Einpassen ↔ 1:1,
+  **gedrückt halten** zeigt das Original (Vorher), seitlich **wischen** öffnet das
+  vorige/nächste Foto.
+- **Zuschnitt:** große Anfasser, „Fertig“ / „Abbrechen“ in der Leiste.
+- Die Vorschau wird auf dem Handy mit 1280 px statt 2048 px geladen (deutlich schneller,
+  weniger Daten). Gespeichert wird trotzdem in voller Auflösung.
+- **Als App installieren:** Safari → Teilen → „Zum Home-Bildschirm“ (Android/Chrome: Menü →
+  „App installieren“). Darkroom startet dann ohne Browserleiste mit eigenem Symbol.
+  Die Anmeldung bleibt dabei über das Cookie erhalten.
+
+Ein iPad im Querformat bekommt die Desktop-Ansicht, Gesten (Zoomen, Halten für Vorher) gehen
+dort ebenfalls.
+
 ## Architektur
 
 ```
@@ -131,7 +155,8 @@ node tests/parity.mjs /tmp/parity                       # gleiche Rezepte per We
 python tests/parity_check.py /tmp/parity                # Vergleich
 ```
 
-`tests/mock_immich.py` ist ein kleiner Immich-Ersatz (API v3.4) für End-to-End-Tests (`tests/e2e.mjs`).
+`tests/mock_immich.py` ist ein kleiner Immich-Ersatz (API v3.4) für End-to-End-Tests
+(`tests/e2e.mjs` am Desktop, `tests/mobile.mjs` mit Handy-Emulation und Touch-Gesten).
 
 ## Grenzen / Ideen für später
 

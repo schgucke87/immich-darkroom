@@ -22,7 +22,7 @@ from fastapi import Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 COOKIE = "darkroom_session"
-PUBLIC_PATHS = {"/healthz", "/login", "/favicon.ico", "/api/logout"}
+PUBLIC_PATHS = {"/healthz", "/login", "/favicon.ico", "/api/logout", "/manifest.webmanifest"}
 
 # brute-force protection
 PER_CLIENT_MAX = 5       # failures per client ...
@@ -128,7 +128,7 @@ class Auth:
         if not self.enabled:
             return None
         path = request.url.path
-        if path in PUBLIC_PATHS or path.startswith("/static/css/"):
+        if path in PUBLIC_PATHS or path.startswith(("/static/css/", "/static/icons/")):
             return None
         if self.valid(request.cookies.get(COOKIE)):
             return None
@@ -142,13 +142,21 @@ class Auth:
         days = round(self.max_age / 86400)
         err = f'<p class="err">{html.escape(error)}</p>' if error else ""
         body = f"""<!doctype html><html lang="de"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>Anmelden · Darkroom</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0c0c0c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="Darkroom">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+<title>Anmelden · Darkroom</title>
 <link rel="stylesheet" href="/static/css/app.css">
 <style>
 body{{display:flex;align-items:center;justify-content:center;height:100vh;overflow:auto}}
 form{{background:var(--bg2);border:1px solid var(--line);border-radius:8px;padding:24px 26px;width:320px;max-width:92vw}}
 h1{{font-size:18px;margin:0 0 18px;display:flex;align-items:center;gap:8px}}
-input[type=password]{{width:100%;margin:6px 0 12px;padding:8px}}
+input[type=password]{{width:100%;margin:6px 0 12px;padding:8px;font-size:16px}}
 label.r{{display:flex;gap:8px;align-items:center;color:var(--muted);margin-bottom:16px}}
 button{{width:100%;padding:8px}} .err{{color:var(--danger);margin:0 0 12px}}
 </style></head><body>

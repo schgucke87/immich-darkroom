@@ -126,7 +126,7 @@ class Loaded:
         self.img = dec.img
         self.mode = dec.mode
         self._maps = None
-        self._proxy = None
+        self._proxy: dict[int, bytes] = {}
         self.lock = asyncio.Lock()
 
     @property
@@ -135,9 +135,9 @@ class Loaded:
             self._maps = E.blur_maps(self.img)
         return self._maps
 
-    def proxy_payload(self) -> bytes:
-        if self._proxy is None:
-            p = E.resize_long(self.img, PROXY_SIZE)
+    def proxy_payload(self, size: int = PROXY_SIZE) -> bytes:
+        if size not in self._proxy:
+            p = E.resize_long(self.img, size)
             m = E.blur_maps(p)
             h, w = p.shape[:2]
             qw, qh = max(1, math.ceil(w / 4)), max(1, math.ceil(h / 4))
@@ -160,8 +160,8 @@ class Loaded:
             header["offsets"] = offs
             hj = json.dumps(header).encode()
             hj += b" " * ((-len(hj) - 8) % 4)
-            self._proxy = b"DRK1" + struct.pack("<I", len(hj)) + hj + b"".join(parts)
-        return self._proxy
+            self._proxy[size] = b"DRK1" + struct.pack("<I", len(hj)) + hj + b"".join(parts)
+        return self._proxy[size]
 
 
 _mem: "OrderedDict[str, Loaded]" = OrderedDict()
@@ -342,9 +342,11 @@ async def asset_info(asset_id: str):
 
 
 @app.get("/api/proxy/{asset_id}")
-async def proxy(asset_id: str):
+async def proxy(asset_id: str, size: int = 0):
+    # Smaller previews for phones: snap to 256 px steps so the cache stays small.
+    size = PROXY_SIZE if size <= 0 else max(512, min(PROXY_SIZE, round(size / 256) * 256))
     ld = await load(asset_id)
-    data = await run_in_threadpool(ld.proxy_payload)
+    data = await run_in_threadpool(ld.proxy_payload, size)
     return Response(data, media_type="application/octet-stream", headers={"Cache-Control": "no-store"})
 
 
@@ -540,6 +542,11 @@ async def cleanup_trash(body: dict = Body(...)):
 @app.get("/")
 async def index():
     return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/manifest.webmanifest")
+async def manifest():
+    return FileResponse(STATIC / "manifest.webmanifest", media_type="application/manifest+json")
 
 
 app.mount("/static", StaticFiles(directory=STATIC), name="static")

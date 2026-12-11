@@ -98,6 +98,7 @@ window.addEventListener('hashchange', route);
 
 function showView(v) {
   S.view = v;
+  document.body.dataset.view = v;
   $('#library').classList.toggle('hidden', v !== 'library');
   $('#develop').classList.toggle('hidden', v !== 'develop');
   $('#tools').classList.toggle('hidden', v !== 'tools');
@@ -192,6 +193,7 @@ async function openAsset(id) {
   S.id = id;
   S.px = null;
   S.tool = null; S.before = false; S.zoom = 'fit'; S.center = [0.5, 0.5];
+  if (S.mcat === 'crop') setCat(S.prevCat || 'light');
   updateToolButtons();
   $('#tile').classList.add('hidden');
   stageMsg('<span class="spinner"></span>Foto wird geladen…');
@@ -213,7 +215,7 @@ async function openAsset(id) {
       h('span', {}, [ex.focalLength ? `${Math.round(ex.focalLength)} mm` : '', ex.fNumber ? `f/${ex.fNumber}` : '', ex.exposureTime ? `${ex.exposureTime}s` : '', ex.iso ? `ISO ${ex.iso}` : ''].filter(Boolean).join(' · ')),
     );
     stageMsg(`<span class="spinner"></span>${info.asset.raw ? 'RAW wird entwickelt…' : 'Bild wird geladen…'}`);
-    const r = await authFetch(`/api/proxy/${id}`);
+    const r = await authFetch(`/api/proxy/${id}${S.mobile ? '?size=1280' : ''}`);
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
     const buf = await r.arrayBuffer();
     if (ctx !== S.openToken) return;
@@ -454,30 +456,108 @@ stage.addEventListener('wheel', (e) => {
   setZoom(nz, [a[0], a[1], fx, fy]);
 }, { passive: false });
 
-let drag = null;
+// Mouse: drag pans when zoomed, double-click toggles 1:1, wheel zooms.
+// Touch: one finger pans (or swipes to the next photo when not zoomed),
+// two fingers pinch-zoom, double-tap toggles 1:1, press-and-hold shows "before".
+const ptrs = new Map();
+let gest = null, lastTap = null, holdTimer = 0;
+function setBefore(on) { S.before = on; updateToolButtons(); draw(); }
+function stopHold() { clearTimeout(holdTimer); holdTimer = 0; }
+function pinchInfo() {
+  const [a, b] = [...ptrs.values()];
+  return { d: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
+}
+function startOne(p, moved) {
+  gest = { type: 'one', x: p.x, y: p.y, c: S.center.slice(), moved, touch: p.touch, t: performance.now() };
+}
 stage.addEventListener('pointerdown', (e) => {
-  if (!S.px || e.button !== 0) return;
+  if (!S.px || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  if (e.pointerType !== 'mouse') S.lastTouch = performance.now();
   if (S.tool === 'wb') { pickWB(e); return; }
   if (S.tool === 'crop') return;
-  if (S.zoom !== 'fit') {
-    drag = { x: e.clientX, y: e.clientY, c: S.center.slice(), moved: false };
-    stage.setPointerCapture(e.pointerId);
-    stage.classList.add('panning');
+  ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY, touch: e.pointerType !== 'mouse' });
+  try { stage.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+  if (ptrs.size === 2) {
+    stopHold();
+    if (gest?.hold) setBefore(false);
+    const { d, mx, my } = pinchInfo();
+    const a = eventToOut({ clientX: mx, clientY: my });
+    gest = { type: 'pinch', d0: d, z0: S.curZ, ax: a[0], ay: a[1] };
+    return;
+  }
+  if (ptrs.size > 2) return;
+  startOne(ptrs.get(e.pointerId), false);
+  if (S.zoom !== 'fit') stage.classList.add('panning');
+  if (gest.touch && !S.tool) {
+    holdTimer = setTimeout(() => { if (gest?.type === 'one' && !gest.moved) { gest.hold = true; setBefore(true); } }, 380);
   }
 });
 stage.addEventListener('pointermove', (e) => {
-  if (!drag) return;
+  const p = ptrs.get(e.pointerId);
+  if (!p) return;
+  p.x = e.clientX; p.y = e.clientY;
+  if (gest?.type === 'pinch') {
+    if (ptrs.size < 2) return;
+    const { d, mx, my } = pinchInfo();
+    const { fitZ } = fitInfo();
+    const nz = clamp(gest.z0 * (d / gest.d0), 0.02, 8);
+    if (nz <= fitZ * 1.02) { if (S.zoom !== 'fit') setZoom('fit'); return; }
+    const r = stage.getBoundingClientRect();
+    setZoom(nz, [gest.ax, gest.ay, (mx - r.left) / r.width, (my - r.top) / r.height]);
+    return;
+  }
+  if (!gest || gest.type !== 'one' || gest.hold) return;
+  const dx = e.clientX - gest.x, dy = e.clientY - gest.y;
+  if (!gest.moved) {
+    if (Math.hypot(dx, dy) < (gest.touch ? 10 : 3)) return;
+    gest.moved = true; stopHold();
+  }
+  if (S.zoom === 'fit') return;
   const vw = viewRect[2] - viewRect[0], vh = viewRect[3] - viewRect[1];
   const cw = parseFloat(canvas.style.width), chh = parseFloat(canvas.style.height);
-  S.center = [drag.c[0] - ((e.clientX - drag.x) / cw) * vw, drag.c[1] - ((e.clientY - drag.y) / chh) * vh];
-  drag.moved = true;
+  S.center = [gest.c[0] - (dx / cw) * vw, gest.c[1] - (dy / chh) * vh];
   layout(); draw();
 });
-stage.addEventListener('pointerup', () => { drag = null; stage.classList.remove('panning'); });
+function pointerEnd(e) {
+  if (!ptrs.has(e.pointerId)) return;
+  ptrs.delete(e.pointerId);
+  stopHold();
+  if (gest?.type === 'pinch') {
+    // one finger left: keep panning with it, never treat it as a tap
+    if (ptrs.size === 1) startOne([...ptrs.values()][0], true); else gest = null;
+    return;
+  }
+  const g = gest;
+  gest = null;
+  stage.classList.remove('panning');
+  if (!g || ptrs.size) return;
+  if (g.hold) { setBefore(false); return; }
+  if (e.type !== 'pointerup' || !g.touch || S.tool) return;
+  const dx = e.clientX - g.x, dy = e.clientY - g.y;
+  if (!g.moved) {
+    // double-tap: toggle fit / 1:1 at the tapped point
+    const now = performance.now();
+    if (lastTap && now - lastTap.t < 320 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 40) {
+      lastTap = null; toggleZoom(e);
+    } else lastTap = { t: now, x: e.clientX, y: e.clientY };
+  } else if (S.zoom === 'fit' && Math.abs(dx) > 70 && Math.abs(dx) > 2 * Math.abs(dy) && performance.now() - g.t < 700) {
+    neighbour(dx < 0 ? 1 : -1);
+  }
+}
+stage.addEventListener('pointerup', pointerEnd);
+stage.addEventListener('pointercancel', pointerEnd);
 stage.addEventListener('dblclick', (e) => {
-  if (!S.px || S.tool) return;
+  if (!S.px || S.tool || performance.now() - (S.lastTouch || 0) < 1000) return;
   toggleZoom(e);
 });
+stage.addEventListener('contextmenu', (e) => { if (S.lastTouch && performance.now() - S.lastTouch < 1500) e.preventDefault(); });
+function neighbour(dir) {
+  const items = S.lib.items;
+  const i = items.findIndex((a) => a.id === S.id);
+  const j = i + dir;
+  if (i >= 0 && j >= 0 && j < items.length) location.hash = `#/edit/${items[j].id}`;
+  else if (i >= 0) toast(dir > 0 ? 'Letztes Foto der Liste.' : 'Erstes Foto der Liste.', { ms: 1500 });
+}
 function toggleZoom(e) {
   if (S.zoom === 'fit') {
     const a = e ? eventToOut(e) : [0.5, 0.5, 0.5, 0.5];
@@ -577,7 +657,38 @@ function slider(path, label, min, max, step = 1, opts = {}) {
     const v = parseFloat(val.value.replace(',', '.'));
     if (Number.isFinite(v)) set(clamp(v, opts.hardMin ?? min, opts.hardMax ?? max), label); else refresh();
   });
-  // fine adjust with arrow keys on the range
+  // Mobile: drag horizontally anywhere on the row (relative, like a jog wheel);
+  // vertical drags scroll the sheet; double-tap resets.
+  let lastTap = 0;
+  row.addEventListener('pointerdown', (e) => {
+    if (!S.mobile || !S.recipe || e.target === val) return;
+    const st = { id: e.pointerId, x: e.clientX, y: e.clientY, v: getPath(S.recipe, path), w: range.getBoundingClientRect().width || row.clientWidth, moved: false };
+    const move = (ev) => {
+      if (ev.pointerId !== st.id) return;
+      const dx = ev.clientX - st.x;
+      if (!st.moved) {
+        if (Math.abs(dx) < 6 || Math.abs(ev.clientY - st.y) > Math.abs(dx)) return;
+        st.moved = true; row.classList.add('dragging');
+        try { row.setPointerCapture(st.id); } catch { /* ignore */ }
+      }
+      const v = clamp(Math.round((st.v + (dx / st.w) * (max - min)) / step) * step, Math.min(min, st.v), Math.max(max, st.v));
+      set(+v.toFixed(4));
+    };
+    const end = (ev) => {
+      if (ev.pointerId !== st.id) return;
+      row.removeEventListener('pointermove', move);
+      row.removeEventListener('pointerup', end);
+      row.removeEventListener('pointercancel', end);
+      row.classList.remove('dragging');
+      if (st.moved) { commit(label); return; }
+      if (ev.type !== 'pointerup') return;
+      const now = performance.now();
+      if (now - lastTap < 320) { lastTap = 0; reset(); } else lastTap = now;
+    };
+    row.addEventListener('pointermove', move);
+    row.addEventListener('pointerup', end);
+    row.addEventListener('pointercancel', end);
+  });
   function refresh() {
     if (!S.recipe) return;
     const v = getPath(S.recipe, path);
@@ -597,12 +708,17 @@ function refreshControls() {
   if (curveUI) curveUI.draw();
 }
 
-function panel(id, title, body, actions) {
+function panelDefaultOpen(id) {
   const open = localStorage.getItem('panel-' + id);
-  const d = h('details', { class: 'panel', open: open === null ? id === 'basic' || id === 'crop' : open === '1' },
+  return open === null ? id === 'basic' || id === 'crop' : open === '1';
+}
+/** tag an element with the mobile categories it belongs to */
+const M = (el, cats) => { el.dataset.m = cats; return el; };
+function panel(id, title, body, actions) {
+  const d = h('details', { class: 'panel', 'data-pid': id, open: S.mobile || panelDefaultOpen(id) },
     h('summary', {}, title, actions ? h('span', { class: 'sum-actions', onclick: (e) => e.stopPropagation() }, actions) : null),
     h('div', { class: 'panel-body' }, body));
-  d.addEventListener('toggle', () => localStorage.setItem('panel-' + id, d.open ? '1' : '0'));
+  d.addEventListener('toggle', () => { if (!S.mobile) localStorage.setItem('panel-' + id, d.open ? '1' : '0'); });
   return d;
 }
 
@@ -617,52 +733,49 @@ function tabs(names, onSelect, initial = 0) {
   return wrap;
 }
 
+function resetGroupNow(paths, label) {
+  const d = defaultRecipe(S.mode);
+  paths.forEach((p) => setPath(S.recipe, p, clone(getPath(d, p))));
+  refreshControls(); layout(); draw(); commit(label);
+}
 function resetGroup(paths, label) {
   return h('button', {
-    class: 'small', title: 'Bereich zurücksetzen', onclick: (e) => {
-      e.preventDefault();
-      const d = defaultRecipe(S.mode);
-      paths.forEach((p) => setPath(S.recipe, p, clone(getPath(d, p))));
-      refreshControls(); draw(); commit(label);
-    },
+    class: 'small', title: 'Bereich zurücksetzen', onclick: (e) => { e.preventDefault(); resetGroupNow(paths, label); },
   }, '↺');
 }
 
 function buildPanels() {
   // ------------------------------------------------ basic
-  const wbRow = h('div', { class: 'sub' }, 'Weißabgleich', h('span', { class: 'row gap' },
+  const wbRow = h('div', { class: 'sub', 'data-m': 'color' }, 'Weißabgleich', h('span', { class: 'row gap' },
     h('button', { class: 'small', id: 'btn-wb', title: 'Pipette: neutrale Stelle anklicken (W)', onclick: () => setTool(S.tool === 'wb' ? null : 'wb') }, '⌖ Pipette'),
     h('button', { class: 'small', title: 'Automatischer Weißabgleich', onclick: autoWB }, 'Auto'),
     h('button', { class: 'small', title: 'Wie Aufnahme', onclick: () => { S.recipe.temp = 0; S.recipe.tint = 0; refreshControls(); draw(); commit('Weißabgleich: wie Aufnahme'); } }, 'Wie Aufn.')));
   const basic = [
     wbRow,
-    slider('temp', 'Temperatur', -100, 100, 1, { track: 'linear-gradient(90deg,#3d6fe0,#bbb,#e6b63a)', hardMin: -200, hardMax: 200 }),
-    slider('tint', 'Tönung', -100, 100, 1, { track: 'linear-gradient(90deg,#3fbf50,#bbb,#d64fb0)', hardMin: -200, hardMax: 200 }),
-    h('div', { class: 'sub' }, 'Tonwert', h('button', { class: 'small', onclick: autoTone, title: 'Automatische Tonwerte' }, 'Auto')),
-    slider('exposure', 'Belichtung', -5, 5, 0.01),
-    slider('contrast', 'Kontrast', -100, 100),
-    slider('highlights', 'Lichter', -100, 100),
-    slider('shadows', 'Tiefen', -100, 100),
-    slider('whites', 'Weiß', -100, 100),
-    slider('blacks', 'Schwarz', -100, 100),
-    h('div', { class: 'sub' }, 'Präsenz'),
-    slider('texture', 'Struktur', -100, 100),
-    slider('clarity', 'Klarheit', -100, 100),
-    slider('dehaze', 'Dunst entf.', -100, 100),
-    slider('vibrance', 'Dynamik', -100, 100),
-    slider('saturation', 'Sättigung', -100, 100),
+    M(slider('temp', 'Temperatur', -100, 100, 1, { track: 'linear-gradient(90deg,#3d6fe0,#bbb,#e6b63a)', hardMin: -200, hardMax: 200 }), 'color'),
+    M(slider('tint', 'Tönung', -100, 100, 1, { track: 'linear-gradient(90deg,#3fbf50,#bbb,#d64fb0)', hardMin: -200, hardMax: 200 }), 'color'),
+    h('div', { class: 'sub', 'data-m': 'light' }, 'Tonwert', h('button', { class: 'small', onclick: autoTone, title: 'Automatische Tonwerte' }, 'Auto')),
+    ...['exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks'].map((k, i) => M(slider(k, ['Belichtung', 'Kontrast', 'Lichter', 'Tiefen', 'Weiß', 'Schwarz'][i], k === 'exposure' ? -5 : -100, k === 'exposure' ? 5 : 100, k === 'exposure' ? 0.01 : 1), 'light')),
+    h('div', { class: 'sub', 'data-m': 'effects' }, 'Präsenz'),
+    M(slider('texture', 'Struktur', -100, 100), 'effects'),
+    M(slider('clarity', 'Klarheit', -100, 100), 'effects'),
+    M(slider('dehaze', 'Dunst entf.', -100, 100), 'effects'),
+    h('div', { class: 'sub m-only', 'data-m': 'color' }, 'Präsenz'),
+    M(slider('vibrance', 'Dynamik', -100, 100), 'color'),
+    M(slider('saturation', 'Sättigung', -100, 100), 'color'),
   ];
-  panelsEl.append(panel('basic', 'Grundeinstellungen', basic,
-    resetGroup(['temp', 'tint', 'exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks', 'texture', 'clarity', 'dehaze', 'vibrance', 'saturation'], 'Grundeinstellungen zurückgesetzt')));
+  panelsEl.append(M(panel('basic', 'Grundeinstellungen', basic,
+    resetGroup(['temp', 'tint', 'exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks', 'texture', 'clarity', 'dehaze', 'vibrance', 'saturation'], 'Grundeinstellungen zurückgesetzt')), 'light color effects'));
 
   // ------------------------------------------------ tone curve
   const curveCanvas = h('canvas', { id: 'curve', width: 600, height: 600 });
   const curveBody = [
     tabs(['RGB', 'Rot', 'Grün', 'Blau'], (i) => { curveUI.channel = ['master', 'r', 'g', 'b'][i]; curveUI.draw(); }),
     h('div', { class: 'curve-wrap' }, curveCanvas),
-    h('div', { class: 'hint' }, 'Klicken: Punkt hinzufügen · Ziehen: verschieben · Doppelklick oder herausziehen: entfernen'),
+    h('div', { class: 'hint d-only' }, 'Klicken: Punkt hinzufügen · Ziehen: verschieben · Doppelklick oder herausziehen: entfernen'),
+    h('div', { class: 'hint m-only' }, 'Tippen: Punkt hinzufügen · Ziehen: verschieben · aus dem Feld ziehen: entfernen'),
   ];
-  panelsEl.append(panel('curve', 'Gradationskurve', curveBody, resetGroup(['curve'], 'Kurve zurückgesetzt')));
+  panelsEl.append(M(panel('curve', 'Gradationskurve', [...curveBody, h('div', { class: 'btnrow m-only' }, h('button', { class: 'small', onclick: () => { S.recipe.curve = defaultRecipe(S.mode).curve; refreshControls(); draw(); commit('Kurve zurückgesetzt'); } }, 'Kurve zurücksetzen'))], resetGroup(['curve'], 'Kurve zurückgesetzt')), 'curve'));
   curveUI = makeCurveEditor(curveCanvas);
 
   // ------------------------------------------------ HSL
@@ -672,10 +785,10 @@ function buildPanels() {
         ? `linear-gradient(90deg, ${HSL_COLORS[(i + 7) % 8]}, ${HSL_COLORS[i]}, ${HSL_COLORS[(i + 1) % 8]})`
         : k === 'sat' ? `linear-gradient(90deg, #777, ${HSL_COLORS[i]})` : `linear-gradient(90deg, #111, ${HSL_COLORS[i]}, #eee)`,
     }))));
-  panelsEl.append(panel('hsl', 'HSL / Farbe', [
+  panelsEl.append(M(panel('hsl', 'HSL / Farbe', [
     tabs(['Farbton', 'Sättigung', 'Luminanz'], (i) => hslGroups.forEach((g, j) => g.classList.toggle('hidden', i !== j))),
     ...hslGroups,
-  ], resetGroup(['hsl'], 'HSL zurückgesetzt')));
+  ], resetGroup(['hsl'], 'HSL zurückgesetzt')), 'mix'));
 
   // ------------------------------------------------ colour grading
   const zones = [['shadows', 'Schatten'], ['midtones', 'Mitteltöne'], ['highlights', 'Lichter'], ['global', 'Global']];
@@ -688,16 +801,16 @@ function buildPanels() {
     }),
     slider(`grading.${z}.l`, 'Luminanz', -100, 100),
   ));
-  panelsEl.append(panel('grading', 'Color Grading', [
+  panelsEl.append(M(panel('grading', 'Color Grading', [
     tabs(zones.map((z) => z[1]), (i) => zoneGroups.forEach((g, j) => g.classList.toggle('hidden', i !== j))),
     ...zoneGroups,
     h('div', { class: 'sub' }, 'Bereiche'),
     slider('grading.blending', 'Überblendung', 0, 100, 1, { signed: false }),
     slider('grading.balance', 'Abgleich', -100, 100),
-  ], resetGroup(['grading'], 'Color Grading zurückgesetzt')));
+  ], resetGroup(['grading'], 'Color Grading zurückgesetzt')), 'grading'));
 
   // ------------------------------------------------ detail
-  panelsEl.append(panel('detail', 'Details', [
+  panelsEl.append(M(panel('detail', 'Details', [
     h('div', { class: 'hint' }, 'Schärfen und Rauschreduzierung werden auf dem Server in voller Auflösung berechnet: sichtbar in der 1:1-Ansicht und im Export.'),
     h('div', { class: 'sub' }, 'Schärfen', h('button', { class: 'small', onclick: () => setZoom(1 / (window.devicePixelRatio || 1)) }, '1:1 ansehen')),
     slider('sharpen.amount', 'Betrag', 0, 150, 1, { signed: false }),
@@ -706,10 +819,10 @@ function buildPanels() {
     h('div', { class: 'sub' }, 'Rauschreduzierung'),
     slider('nr.luma', 'Luminanz', 0, 100, 1, { signed: false }),
     slider('nr.color', 'Farbe', 0, 100, 1, { signed: false }),
-  ], resetGroup(['sharpen', 'nr'], 'Details zurückgesetzt')));
+  ], resetGroup(['sharpen', 'nr'], 'Details zurückgesetzt')), 'detail'));
 
   // ------------------------------------------------ effects
-  panelsEl.append(panel('effects', 'Effekte', [
+  panelsEl.append(M(panel('effects', 'Effekte', [
     h('div', { class: 'sub' }, 'Vignettierung'),
     slider('vignette.amount', 'Betrag', -100, 100),
     slider('vignette.midpoint', 'Mittelpunkt', 0, 100, 1, { signed: false }),
@@ -717,24 +830,30 @@ function buildPanels() {
     h('div', { class: 'sub' }, 'Körnung'),
     slider('grain.amount', 'Stärke', 0, 100, 1, { signed: false }),
     slider('grain.size', 'Größe', 0, 100, 1, { signed: false }),
-  ], resetGroup(['vignette', 'grain'], 'Effekte zurückgesetzt')));
+  ], resetGroup(['vignette', 'grain'], 'Effekte zurückgesetzt')), 'effects'));
 
   // ------------------------------------------------ crop
   const aspectSel = h('select', { id: 'aspect' },
     ...[['free', 'Frei'], ['orig', 'Original'], ['1', '1 : 1'], ['1.25', '4 : 5 / 5 : 4'], ['1.3333', '3 : 4 / 4 : 3'], ['1.5', '2 : 3 / 3 : 2'], ['1.7778', '9 : 16 / 16 : 9']]
       .map(([v, l]) => h('option', { value: v }, l)));
   aspectSel.addEventListener('change', () => { applyAspect(); });
-  panelsEl.append(panel('crop', 'Zuschneiden & Ausrichten', [
+  panelsEl.append(M(panel('crop', 'Zuschneiden & Ausrichten', [
+    h('div', { class: 'btnrow m-only' },
+      h('button', { onclick: cancelCrop }, 'Abbrechen'),
+      h('span', { style: 'flex:1' }),
+      h('button', { onclick: () => { resetGroupNow(['geometry'], 'Zuschnitt zurückgesetzt'); } }, 'Zurücksetzen'),
+      h('button', { class: 'primary', onclick: () => setCat(S.prevCat || 'light') }, 'Fertig')),
     h('div', { class: 'btnrow' },
-      h('button', { id: 'btn-crop2', onclick: () => setTool(S.tool === 'crop' ? null : 'crop') }, 'Werkzeug'),
+      h('button', { id: 'btn-crop2', class: 'd-only', onclick: () => setTool(S.tool === 'crop' ? null : 'crop') }, 'Werkzeug'),
       h('button', { title: '90° links', onclick: () => rotate90(-1) }, '⟲'),
       h('button', { title: '90° rechts', onclick: () => rotate90(1) }, '⟳'),
       h('button', { title: 'Horizontal spiegeln', onclick: flipH }, '⇋'),
       h('button', { title: 'Hoch-/Querformat tauschen', onclick: swapAspect }, '⤢')),
     h('div', { class: 'row gap' }, h('span', { class: 'muted' }, 'Seitenverhältnis'), aspectSel),
     slider('geometry.angle', 'Winkel', -45, 45, 0.1, { onRefresh: () => {} }),
-    h('div', { class: 'hint' }, 'Im Werkzeug: Rahmen ziehen, Ecken/Kanten anpassen. Enter übernimmt, Esc bricht ab.'),
-  ], resetGroup(['geometry'], 'Zuschnitt zurückgesetzt')));
+    h('div', { class: 'hint d-only' }, 'Im Werkzeug: Rahmen ziehen, Ecken/Kanten anpassen. Enter übernimmt, Esc bricht ab.'),
+    h('div', { class: 'hint m-only' }, 'Rahmen verschieben oder an Ecken und Kanten ziehen. Für den Winkel waagerecht über den Regler wischen.'),
+  ], resetGroup(['geometry'], 'Zuschnitt zurückgesetzt')), 'crop'));
 }
 
 
@@ -907,6 +1026,13 @@ function autoTone() {
 }
 
 // ---------------------------------------------------------------- crop / rotate
+function cancelCrop() {
+  if (S.tool !== 'crop') return;
+  S.recipe.geometry = S.cropBackup;
+  S.tool = null;
+  if (S.mobile && S.mcat === 'crop') setCat(S.prevCat || 'light'); else setTool(null);
+  refreshControls(); layout(); draw();
+}
 function geoDims() { return orientedDims(S.recipe.geometry, S.px.w, S.px.h); }
 function cropValid(crop, angle) {
   const [w1, h1] = geoDims();
@@ -1021,8 +1147,10 @@ function drawCropOverlay() {
   svg.append(el('rect', { x: X, y: Y, width: CW, height: CH, class: 'move', 'data-h': 'move' }));
   svg.append(el('rect', { x: X, y: Y, width: CW, height: CH, class: 'frame', 'pointer-events': 'none' }));
   const hs = [['nw', X, Y], ['n', X + CW / 2, Y], ['ne', X + CW, Y], ['e', X + CW, Y + CH / 2], ['se', X + CW, Y + CH], ['s', X + CW / 2, Y + CH], ['sw', X, Y + CH], ['w', X, Y + CH / 2]];
+  const hit = S.mobile ? 22 : 8, vis = S.mobile ? 7 : 6;
   for (const [n, hx, hy] of hs) {
-    svg.append(el('rect', { x: hx - 6, y: hy - 6, width: 12, height: 12, class: 'handle', 'data-h': n, style: `cursor:${n}-resize` }));
+    svg.append(el('rect', { x: hx - hit, y: hy - hit, width: 2 * hit, height: 2 * hit, class: 'hit', 'data-h': n, style: `cursor:${n}-resize` }));
+    svg.append(el('rect', { x: hx - vis, y: hy - vis, width: 2 * vis, height: 2 * vis, class: 'handle' }));
   }
 }
 
@@ -1230,7 +1358,7 @@ document.addEventListener('keydown', (e) => {
   const mod = e.ctrlKey || e.metaKey;
   if (e.key === 'Escape') {
     if (!$('#modal').classList.contains('hidden')) { if (!S.saving) modal(null); return; }
-    if (S.tool === 'crop') { S.recipe.geometry = S.cropBackup; S.tool = null; setTool(null); refreshControls(); return; }
+    if (S.tool === 'crop') { cancelCrop(); return; }
     if (S.tool) { setTool(null); return; }
   }
   if (S.view !== 'develop' || typing) return;
@@ -1246,19 +1374,43 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'w' || e.key === 'W') setTool(S.tool === 'wb' ? null : 'wb');
   else if (e.key === 'z' || e.key === 'Z') toggleZoom();
   else if (e.key === 'g' || e.key === 'G') location.hash = '#/';
-  else if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && tag !== 'INPUT') {
-    const items = S.lib.items;
-    const i = items.findIndex((a) => a.id === S.id);
-    const j = i + (e.key === 'ArrowRight' ? 1 : -1);
-    if (i >= 0 && j >= 0 && j < items.length) location.hash = `#/edit/${items[j].id}`;
-  }
+  else if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && tag !== 'INPUT') neighbour(e.key === 'ArrowRight' ? 1 : -1);
 });
+
+// ====================================================================== mobile layout
+const mobileQuery = matchMedia('(max-width: 760px), (pointer: coarse) and (max-height: 520px)');
+function applyMobile() {
+  S.mobile = mobileQuery.matches;
+  document.body.classList.toggle('mobile', S.mobile);
+  $$('#develop details.panel').forEach((d) => { d.open = S.mobile || !d.dataset.pid || panelDefaultOpen(d.dataset.pid); });
+  if (S.mobile && S.mcat === undefined) setCat('light');
+  layout(); draw();
+}
+/** show the controls of one category in the bottom sheet ('' = sheet closed) */
+function setCat(cat) {
+  if (cat === S.mcat) cat = '';
+  if (cat === 'crop' && S.tool !== 'crop') { S.prevCat = S.mcat || 'light'; setTool('crop'); }
+  else if (cat !== 'crop' && S.tool === 'crop') setTool(null);
+  S.mcat = cat;
+  const dev = $('#develop');
+  dev.dataset.cat = cat;
+  dev.classList.toggle('sheet-left', cat === 'presets');
+  dev.classList.toggle('sheet-right', !!cat && cat !== 'presets');
+  $$('#develop [data-m]').forEach((el) => el.classList.toggle('m-hide', !!cat && !el.dataset.m.split(' ').includes(cat)));
+  $$('#m-bar [data-cat]').forEach((b) => b.classList.toggle('active', b.dataset.cat === cat));
+  $$('#develop > .side').forEach((x) => { x.scrollTop = 0; });
+}
+$$('#m-bar [data-cat]').forEach((b) => b.addEventListener('click', () => setCat(b.dataset.cat)));
+$('#m-bar [data-act=auto]').addEventListener('click', () => { if (S.recipe) { autoTone(); toast('Automatische Tonwerte angewendet.', { ms: 1500 }); } });
+$('#m-back').addEventListener('click', () => { location.hash = '#/'; });
 
 // ====================================================================== init
 function init() {
   try { R = new Renderer(canvas); }
   catch (e) { document.body.innerHTML = `<p style="padding:40px">${e.message}</p>`; return; }
   buildPanels();
+  applyMobile();
+  mobileQuery.addEventListener('change', applyMobile);
   tools = initTools({ $, h, api, toast, modal });
   // keep crop valid when the angle slider moves
   const angleCtl = controlsByPath['geometry.angle'];
