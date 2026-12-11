@@ -462,3 +462,24 @@ body.mobile .rating button { font-size: 15px; padding: 2px 2px; }
 .pick-list li { cursor: pointer; }
 .btnrow.wrap { flex-wrap: wrap; }
 #lens-info a, .hint a { color: var(--accent2); }
+
+/* ---- masks / spot removal */
+.overlay.local { z-index: 3; cursor: crosshair; }
+.overlay.local .gl { fill: none; stroke: #fff; stroke-width: 1.5; filter: drop-shadow(0 0 1px #000); pointer-events: none; }
+.overlay.local .gl.mid { stroke-dasharray: 5 4; stroke-width: 1; }
+.overlay.local .lk { stroke: rgba(255,255,255,.6); stroke-width: 1; stroke-dasharray: 3 3; pointer-events: none; }
+.overlay.local .hd { fill: #fff; stroke: #000; stroke-width: 1.2; cursor: move; }
+.overlay.local .hd.rot { fill: var(--accent2); cursor: grab; }
+.overlay.local .brush { fill: none; stroke: #fff; stroke-width: 1.2; pointer-events: none; filter: drop-shadow(0 0 1px #000); }
+.overlay.local .brush.erase { stroke: #ff8080; stroke-dasharray: 4 3; }
+.overlay.local .dst, .overlay.local .src { fill: transparent; stroke: #fff; stroke-width: 1.3; cursor: move; filter: drop-shadow(0 0 1px #000); }
+.overlay.local .dst.sel { stroke: var(--accent2); stroke-width: 2; }
+.overlay.local .src { stroke-dasharray: 5 3; }
+.mask-list li { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.mask-list .eye { background: none; border: 0; padding: 0 4px; color: var(--accent2); box-shadow: none; min-width: 0; }
+.mask-list .eye.off { color: var(--muted); }
+.mask-detail { margin-top: 8px; }
+.masks .btnrow, .spots .row { margin-bottom: 6px; }
+.grow { flex: 1; }
+.mask-list li.current { background: var(--sel); color: #fff; border-radius: 6px; }
+@media (max-width: 1500px) { body:not(.mobile) #zoom-label { display: none; } }

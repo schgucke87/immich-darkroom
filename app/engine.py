@@ -525,18 +525,25 @@ def wb_mult(temp: float, tint: float) -> np.ndarray:
 
 
 def tone_params(r: dict) -> dict:
-    m = 0.16 * 2.0 ** (r["contrast"] / 100.0 * 0.85)
-    hi = min(5.0, max(0.6, 2.6 - r["whites"] / 100.0 * 1.5))
-    lo = -min(10.0, 2.9 * YG / m) - r["blacks"] / 100.0 * 2.5
-    lo = min(lo, -1.0)
-    al = min(3.0, m * (-lo) / YG)
-    ar = min(3.0, m * hi / (1.0 - YG))
-    return {"lo": lo, "hi": hi, "al": al, "ar": ar}
+    return tone_params_v(r["contrast"], r["whites"], r["blacks"])
+
+
+def tone_params_v(contrast, whites, blacks) -> dict:
+    """Tone curve parameters; scalars or per-pixel arrays (local adjustments)."""
+    m = 0.16 * np.exp2(np.asarray(contrast, np.float32) / 100.0 * 0.85)
+    hi = np.minimum(5.0, np.maximum(0.6, 2.6 - np.asarray(whites, np.float32) / 100.0 * 1.5))
+    lo = -np.minimum(10.0, 2.9 * YG / m) - np.asarray(blacks, np.float32) / 100.0 * 2.5
+    lo = np.minimum(lo, -1.0)
+    al = np.minimum(3.0, m * (-lo) / YG)
+    ar = np.minimum(3.0, m * hi / (1.0 - YG))
+    f = (lambda x: float(x)) if np.ndim(m) == 0 else (lambda x: x.astype(np.float32))
+    return {"lo": f(lo), "hi": f(hi), "al": f(al), "ar": f(ar)}
 
 
 def tone_raw(c: np.ndarray, tp: dict) -> np.ndarray:
     u = np.log2(np.maximum(c, 2.0**-20) / GREY)
-    lo, hi, al, ar = tp["lo"], tp["hi"], tp["al"], tp["ar"]
+    ex = (lambda x: x[..., None]) if np.ndim(tp["lo"]) and np.ndim(c) == np.ndim(tp["lo"]) + 1 else (lambda x: x)
+    lo, hi, al, ar = ex(tp["lo"]), ex(tp["hi"]), ex(tp["al"]), ex(tp["ar"])
     s = np.clip((u - lo) / (-lo), 0, 1)
     below = YG * ((3 - al) * s * s + (al - 2) * s * s * s)
     s = np.clip(u / hi, 0, 1)
@@ -545,13 +552,207 @@ def tone_raw(c: np.ndarray, tp: dict) -> np.ndarray:
 
 
 def tone_display(c: np.ndarray, r: dict) -> np.ndarray:
+    return tone_display_v(c, r["contrast"], r["whites"], r["blacks"])
+
+
+def tone_display_v(c, contrast, whites, blacks) -> np.ndarray:
+    ex = (lambda x: x[..., None]) if np.ndim(contrast) and np.ndim(c) == np.ndim(contrast) + 1 else (lambda x: x)
     y = np.clip(srgb_encode(c), 0, 1)
-    k = r["contrast"] / 100.0
+    k = ex(np.asarray(contrast, np.float32) / 100.0)
     S = y * y * (3 - 2 * y)
     y = y + k * 0.8 * (S - y)
-    bk = -r["blacks"] / 100.0 * 0.15
-    wt = 1.0 - r["whites"] / 100.0 * 0.2
+    bk = ex(-np.asarray(blacks, np.float32) / 100.0 * 0.15)
+    wt = ex(1.0 - np.asarray(whites, np.float32) / 100.0 * 0.2)
     return ((y - bk) / (wt - bk)).astype(np.float32)
+
+
+def wb_mult_v(temp, tint):
+    """wb_mult for per-pixel temp/tint arrays -> (..., 3)."""
+    a = np.asarray(temp, np.float32) / 100.0 * 0.9
+    t = np.asarray(tint, np.float32) / 100.0 * 0.6
+    m = np.stack([np.exp2(a), np.exp2(-t), np.exp2(-a)], axis=-1)
+    return (m / (m @ YC)[..., None]).astype(np.float32)
+
+
+# ---------------------------------------------------------------- masks (local adjustments)
+MASK_ADJ = ("exposure", "contrast", "highlights", "shadows", "whites", "blacks",
+            "temp", "tint", "saturation", "clarity", "dehaze", "texture")
+MAX_MASKS = 8
+MAX_SPOTS = 32
+BRUSH_RES = 1024  # brush masks are rasterised at this size (long edge)
+
+
+def default_mask(kind: str = "radial") -> dict:
+    return {"id": "", "name": "", "type": kind, "on": True, "invert": False, "geo": {}, "strokes": [],
+            "range": {"on": False, "lo": 0, "hi": 100, "smooth": 20}, "adj": {k: 0 for k in MASK_ADJ}}
+
+
+def _gauss_kernel(sig: float) -> np.ndarray:
+    rad = max(1, int(math.ceil(3 * sig)))
+    x = np.arange(-rad, rad + 1, dtype=np.float64)
+    k = np.exp(-x * x / (2 * sig * sig))
+    return (k / k.sum()).astype(np.float32)
+
+
+def brush_size(W: int, H: int) -> tuple[int, int]:
+    L = max(W, H)
+    return max(1, round(BRUSH_RES * W / L)), max(1, round(BRUSH_RES * H / L))
+
+
+def _seg_dist(xs, ys, x0, y0, x1, y1):
+    dx, dy = x1 - x0, y1 - y0
+    ll = dx * dx + dy * dy
+    t = np.clip(((xs - x0) * dx + (ys - y0) * dy) / ll, 0, 1) if ll > 1e-12 else 0.0
+    return np.hypot(xs - (x0 + t * dx), ys - (y0 + t * dy))
+
+
+def brush_layer(strokes: list, bw: int, bh: int, ax: float, ay: float) -> np.ndarray:
+    """Brush strokes -> value in [-1, 1] (add minus erase), quantised like the
+    browser's 8-bit texture.  Mirrored in static/js/local.js (rasterBrush)."""
+    acc = np.zeros((bh, bw), np.float32)
+    era = np.zeros((bh, bw), np.float32)
+    sx, sy = bw / ax, bh / ay
+    for st in strokes or []:
+        pts = st.get("pts") or []
+        if len(pts) < 2:
+            continue
+        P = np.asarray(pts, np.float64).reshape(-1, 2)
+        P = np.stack([P[:, 0] * sx - 0.5, P[:, 1] * sy - 0.5], axis=-1)
+        rpx = float(st.get("r", 0.02)) * sx
+        f = float(st.get("feather", 50)) / 100.0
+        flow = float(st.get("flow", 100)) / 100.0
+        core = rpx * (1 - 0.5 * f)
+        sig = max(0.5, 0.35 * rpx * f)
+        pad = core + 3 * sig + 2
+        x0, y0 = max(0, int(math.floor(P[:, 0].min() - pad))), max(0, int(math.floor(P[:, 1].min() - pad)))
+        x1, y1 = min(bw, int(math.ceil(P[:, 0].max() + pad)) + 1), min(bh, int(math.ceil(P[:, 1].max() + pad)) + 1)
+        if x1 <= x0 or y1 <= y0:
+            continue
+        ys, xs = np.mgrid[y0:y1, x0:x1].astype(np.float64)
+        d = np.full(xs.shape, np.inf)
+        if len(P) == 1:
+            d = np.hypot(xs - P[0, 0], ys - P[0, 1])
+        for i in range(len(P) - 1):
+            d = np.minimum(d, _seg_dist(xs, ys, P[i, 0], P[i, 1], P[i + 1, 0], P[i + 1, 1]))
+        lay = np.clip(core - d + 0.5, 0, 1).astype(np.float32)
+        k = _gauss_kernel(sig)
+        lay = cv2.sepFilter2D(lay, -1, k, k, borderType=cv2.BORDER_CONSTANT)
+        tgt = era if st.get("erase") else acc
+        sub = tgt[y0:y1, x0:x1]
+        tgt[y0:y1, x0:x1] = sub + flow * lay * (1 - sub)
+    e = np.clip(acc - era, -1, 1)
+    return (np.round((e + 1) * 127.5) / 255.0 * 2 - 1).astype(np.float32)
+
+
+_brush_cache: dict = {}
+
+
+def _brush_cached(strokes, bw, bh, ax, ay):
+    import json as _json
+
+    key = (_json.dumps(strokes, sort_keys=True), bw, bh, round(ax, 6), round(ay, 6))
+    if key not in _brush_cache:
+        if len(_brush_cache) > 16:
+            _brush_cache.clear()
+        _brush_cache[key] = brush_layer(strokes, bw, bh, ax, ay)
+    return _brush_cache[key]
+
+
+def mask_weight(m: dict, Px, Py, lum, W: int, H: int, cu, cv):
+    """Weight in [0, 1] of one mask.  Mirrored in the shader (maskW)."""
+    t = m.get("type")
+    g = m.get("geo") or {}
+    if t == "linear" and g:
+        ax_, ay_, bx_, by_ = g.get("ax", 0), g.get("ay", 0), g.get("bx", 0), g.get("by", 0.1)
+        dx, dy = bx_ - ax_, by_ - ay_
+        ll = max(dx * dx + dy * dy, 1e-9)
+        tt = ((Px - ax_) * dx + (Py - ay_) * dy) / ll
+        w = 1 - smoothstep(0.0, 1.0, tt)
+    elif t == "radial" and g:
+        a = math.radians(float(g.get("angle", 0)))
+        c, s = math.cos(a), math.sin(a)
+        dx, dy = Px - g.get("cx", 0.5), Py - g.get("cy", 0.5)
+        qx, qy = c * dx + s * dy, -s * dx + c * dy
+        e = np.hypot(qx / max(g.get("rx", 0.1), 1e-6), qy / max(g.get("ry", 0.1), 1e-6))
+        f = max(float(g.get("feather", 50)) / 100.0, 0.001)
+        w = 1 - smoothstep(1 - f, 1.0, e)
+    else:
+        w = np.zeros_like(Px)
+    if m.get("strokes"):
+        L = max(W, H)
+        bw, bh = brush_size(W, H)
+        lay = _brush_cached(m["strokes"], bw, bh, W / L, H / L)
+        e = cv2.remap(lay, (cu * bw - 0.5).astype(np.float32), (cv * bh - 0.5).astype(np.float32),
+                      cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        w = np.clip(w + e, 0, 1)
+    if m.get("invert"):
+        w = 1 - w
+    rg = m.get("range") or {}
+    if rg.get("on"):
+        lo, hi, sm = rg.get("lo", 0) / 100.0, rg.get("hi", 100) / 100.0, max(rg.get("smooth", 20) / 100.0, 0.001)
+        w = w * smoothstep(lo - sm, lo, lum) * (1 - smoothstep(hi, hi + sm, lum))
+    return np.asarray(w, np.float32)
+
+
+def active_masks(r: dict) -> list:
+    return [m for m in (r.get("masks") or [])[:MAX_MASKS] if m.get("on", True) and any((m.get("adj") or {}).get(k) for k in MASK_ADJ)]
+
+
+def local_totals(r, mode, cu, cv, rgb, W, H) -> dict:
+    """Global settings + the weighted sum of all masks' adjustments
+    (scalars when there are no masks, else per-pixel arrays)."""
+    tot = {k: float(r[k]) for k in MASK_ADJ}
+    masks = active_masks(r)
+    if not masks:
+        return tot
+    L = max(W, H)
+    Px, Py = cu * (W / L), cv * (H / L)
+    need_lum = any((m.get("range") or {}).get("on") for m in masks)
+    lum = None
+    if need_lum:
+        Yg = (rgb * wb_mult(r["temp"], r["tint"]) * np.float32(2.0 ** float(r["exposure"]))) @ YC
+        lum = np.clip(tone_raw(Yg, tone_params(r)) if mode == "raw" else tone_display(Yg, r), 0, 1)
+    for m in masks:
+        w = mask_weight(m, Px, Py, lum, W, H, cu, cv)
+        adj = m.get("adj") or {}
+        for k in MASK_ADJ:
+            if adj.get(k):
+                tot[k] = tot[k] + w * float(adj[k])
+    return tot
+
+
+# ---------------------------------------------------------------- spot removal
+def apply_spots(img, maps, spots, cu, cv, lctx, rgb, lt, lc, lb, W, H):
+    """Heal / clone circles (in source coords, before lens correction).
+    Mirrored in the shader.  Each spot copies from its source position; heal
+    spots also carry a colour gain g (destination / source surroundings)."""
+    L = max(W, H)
+    ax, ay = W / L, H / L
+    Px, Py = cu * ax, cv * ay
+    for sp in (spots or [])[:MAX_SPOTS]:
+        r = float(sp.get("r", 0.01))
+        x, y = float(sp.get("x", 0)), float(sp.get("y", 0))
+        d = np.hypot(Px - x, Py - y)
+        sel = d < r
+        if not sel.any():
+            continue
+        f = max(float(sp.get("feather", 50)) / 100.0, 0.001)
+        op = float(sp.get("opacity", 100)) / 100.0
+        wgt = ((1 - smoothstep(r * (1 - f), r, d[sel])) * op).astype(np.float32)
+        ou = cu[sel] + (float(sp.get("sx", x)) - x) / ax
+        ov = cv[sel] + (float(sp.get("sy", y)) - y) / ay
+        uvs, gain = lens_uv(ou[None, :].astype(np.float32), ov[None, :].astype(np.float32), lctx)
+        s_rgb, s_t, s_c, s_b, _ = sample(img, maps, uvs, gain)
+        s_rgb, s_t, s_c, s_b = s_rgb[0], s_t[0], s_c[0], s_b[0]
+        g = np.asarray(sp.get("g") or [1, 1, 1], np.float32) if sp.get("mode", "heal") == "heal" else np.ones(3, np.float32)
+        lg = float(np.log2(max(float(g @ YC), 1e-6)))
+        s_rgb = s_rgb * g
+        w3 = wgt[:, None]
+        rgb[sel] = rgb[sel] + (s_rgb - rgb[sel]) * w3
+        lt[sel] = lt[sel] + (s_t + lg - lt[sel]) * wgt
+        lc[sel] = lc[sel] + (s_c + lg - lc[sel]) * wgt
+        lb[sel] = lb[sel] + (s_b + lg - lb[sel]) * wgt
+    return rgb, lt, lc, lb
 
 
 def hsl_interp(h_deg: np.ndarray, values: list) -> np.ndarray:
@@ -616,13 +817,18 @@ def render(
     lctx = lens_ctx(r, lens, W, H)
     uvs, gain = lens_uv(cu, cv, lctx)
     rgb, lt, lc, lb, inside = sample(img, maps, uvs, gain)
+    if r.get("spots"):
+        rgb, lt, lc, lb = apply_spots(img, maps, r["spots"], cu, cv, lctx, rgb, lt, lc, lb, W, H)
+    loc = local_totals(r, mode, cu, cv, rgb, W, H)
+    col = lambda x: x[..., None] if np.ndim(x) else x
     oscale = scale  # output px per source px
     ref = ref_long_edge or max(W, H)
     px_full = oscale * max(W, H) / ref  # output px per *full-res* px
 
     # --- white balance + exposure
-    ev = float(r["exposure"])
-    rgb = rgb * wb_mult(r["temp"], r["tint"]) * np.float32(2.0**ev)
+    ev = loc["exposure"]
+    wbm = wb_mult_v(loc["temp"], loc["tint"]) if np.ndim(loc["temp"]) or np.ndim(loc["tint"]) else wb_mult(loc["temp"], loc["tint"])
+    rgb = rgb * wbm * col(np.exp2(np.float32(ev)) if np.ndim(ev) else np.float32(2.0**ev))
     Y = rgb @ YC
     v = np.log2(np.maximum(Y, 1e-7) / GREY).astype(np.float32)
 
@@ -634,17 +840,17 @@ def render(
         rgb = rgb * (2.0 ** (v_nr - v))[..., None]
         v = v_nr
 
-    off = np.float32(ev - math.log2(GREY))
+    off = np.float32(ev - math.log2(GREY)) if not np.ndim(ev) else (ev - math.log2(GREY)).astype(np.float32)
     bt, bc, bb = lt + off, lc + off, lb + off
-    sh, hl = r["shadows"] / 100.0, r["highlights"] / 100.0
+    sh, hl = loc["shadows"] / 100.0, loc["highlights"] / 100.0
     bb2 = bb + sh * 1.6 * (1 - smoothstep(-6.0, 0.5, bb)) + hl * 1.6 * smoothstep(-1.5, 2.5, bb)
     v2 = bb2 + (v - bb)
     mid = smoothstep(-8.0, -3.0, v) * (1 - smoothstep(1.5, 3.5, v))
     v2 = (
         v2
-        + r["clarity"] / 100.0 * 0.7 * (v - bc) * mid
-        + r["texture"] / 100.0 * 0.8 * (v - bt)
-        + r["dehaze"] / 100.0 * 0.5 * (v - bb)
+        + loc["clarity"] / 100.0 * 0.7 * (v - bc) * mid
+        + loc["texture"] / 100.0 * 0.8 * (v - bt)
+        + loc["dehaze"] / 100.0 * 0.5 * (v - bb)
     )
 
     # --- sharpening (spatial, on log luminance)
@@ -663,9 +869,9 @@ def render(
 
     # --- tone mapping (per channel)
     if mode == "raw":
-        y = tone_raw(rgb, tone_params(r))
+        y = tone_raw(rgb, tone_params_v(loc["contrast"], loc["whites"], loc["blacks"]))
     else:
-        y = tone_display(rgb, r)
+        y = tone_display_v(rgb, loc["contrast"], loc["whites"], loc["blacks"])
 
     # --- colour, in Oklab (display-linear sRGB primaries)
     lin = srgb_decode(np.clip(y, 0, 1)) @ M_2020_TO_709.T
@@ -682,7 +888,7 @@ def render(
     if any(hsl["lum"]):
         L = L + hsl_interp(h0, hsl["lum"]) / 100.0 * 0.2 * smoothstep(0.02, 0.12, C)
     C = C * (1 + r["vibrance"] / 100.0 * 1.2 * (1 - smoothstep(0.0, 0.2, C)))
-    C = C * (1 + r["saturation"] / 100.0) * (1 + r["dehaze"] / 100.0 * 0.2)
+    C = C * (1 + loc["saturation"] / 100.0) * (1 + loc["dehaze"] / 100.0 * 0.2)
     C = np.maximum(C, 0)
     hr = np.radians(h)
     a = C * np.cos(hr)

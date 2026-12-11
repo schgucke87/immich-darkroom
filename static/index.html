@@ -26,12 +26,15 @@
   </nav>
   <div id="dev-tools" class="tools hidden">
     <span id="file-name" class="file-name"></span>
-    <span id="rating" class="rating"></span>
+    <span id="rating" class="rating d-only"></span>
+    <button id="m-rate" class="icon-btn m-only" title="Bewerten" aria-label="Bewerten"><svg viewBox="0 0 24 24"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/></svg></button>
     <button id="btn-clip" class="icon-btn d-only" title="Beschnittene Lichter/Tiefen anzeigen (J)" aria-label="Clipping anzeigen"><svg viewBox="0 0 24 24"><path d="M3 21L3 3l18 18z"/><path d="M8 16l2-2"/></svg></button>
     <button id="btn-undo" class="icon-btn" title="Rückgängig (Strg+Z)" aria-label="Rückgängig"><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 010 12h-3"/></svg></button>
     <button id="btn-redo" class="icon-btn" title="Wiederholen (Strg+Umschalt+Z)" aria-label="Wiederholen"><svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 000 12h3"/></svg></button>
     <span class="sep d-only"></span>
     <button id="btn-crop" class="tool-btn d-only" title="Zuschneiden & Ausrichten (R)">⛶ Zuschneiden</button>
+    <button id="btn-masks" class="tool-btn d-only" title="Masken (M)">◎ Masken</button>
+    <button id="btn-heal" class="tool-btn d-only" title="Reparieren (Q)">✚ Reparieren</button>
     <button id="btn-before" class="tool-btn" title="Vorher/Nachher (\) – auf dem Handy: Bild gedrückt halten" aria-label="Vorher/Nachher"><span class="d-only">◐ Vorher</span><svg class="m-only" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/><path d="M12 4h7a2 2 0 012 2v12a2 2 0 01-2 2h-7z" class="fill"/></svg></button>
     <span class="sep d-only"></span>
     <button id="btn-fit" class="d-only" title="Einpassen (Z)">Einpassen</button>
@@ -144,6 +147,7 @@
       <img id="peek" class="peek hidden" alt="" draggable="false">
       <img id="tile" class="tile hidden" alt="">
       <svg id="overlay" class="overlay hidden"></svg>
+      <svg id="local-overlay" class="overlay local hidden"></svg>
       <div id="stage-msg" class="stage-msg hidden"></div>
       <div id="before-badge" class="badge hidden">Vorher</div>
     </div>
@@ -165,6 +169,8 @@
       <button data-cat="mix"><svg viewBox="0 0 24 24"><circle cx="9" cy="9" r="5"/><circle cx="15" cy="9" r="5"/><circle cx="12" cy="15" r="5"/></svg><span>Mischer</span></button>
       <button data-cat="grading"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/><path d="M12 3v6M12 15v6"/></svg><span>Grading</span></button>
       <button data-cat="effects"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5" stroke-dasharray="2 2"/></svg><span>Effekte</span></button>
+      <button data-cat="masks"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 010 16z" class="fill"/></svg><span>Masken</span></button>
+      <button data-cat="heal"><svg viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="8" rx="4" transform="rotate(-45 12 12)"/><path d="M10 12h4M12 10v4"/></svg><span>Reparieren</span></button>
       <button data-cat="optics"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.5"/><path d="M12 4v4.5M19 9l-4 1.8M17 18l-2.6-3.5M7 18l2.6-3.5M5 9l4 1.8"/></svg><span>Optik</span></button>
       <button data-cat="detail"><svg viewBox="0 0 24 24"><path d="M3 20L12 4l9 16z"/><path d="M8 20l4-7 4 7"/></svg><span>Details</span></button>
       <button data-cat="curve"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 21C10 21 9 3 21 3"/></svg><span>Kurve</span></button>

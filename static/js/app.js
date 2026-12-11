@@ -1,6 +1,7 @@
 import { Renderer, parseProxy } from './shader.js';
 import { initTools } from './tools.js';
 import { outToSrc, srcToOut, geoMatrix, applyH } from './geo.js';
+import { initLocal } from './local.js';
 import {
   defaultRecipe, mergeRecipe, clone, curveLut, wbMult, wbFromNeutral, isDefaultCurve,
   HSL_NAMES, HSL_COLORS,
@@ -91,6 +92,7 @@ window.__darkroom = S; // for debugging / tests
 
 // ====================================================================== routing
 let tools = null;
+let local = null; // masks + spot removal (local.js)
 function route() {
   const m = location.hash.match(/^#\/edit\/([0-9a-f-]+)/i);
   const t = location.hash.match(/^#\/tools(?:\/([\w-]+))?/);
@@ -248,6 +250,8 @@ function renderRating() {
   const a = S.info?.asset;
   el.innerHTML = '';
   if (!a) return;
+  $('#m-rate').classList.toggle('active', a.rating > 0 || !!a.favorite);
+  $('#m-rate').title = a.rating === -1 ? 'Abgelehnt' : a.rating > 0 ? `${a.rating} Sterne` : 'Bewerten';
   for (let i = 1; i <= 5; i++) {
     el.append(h('button', { class: 'star' + (a.rating >= i ? ' on' : ''), title: `${i} ${i === 1 ? 'Stern' : 'Sterne'} (${i})`,
       onclick: () => setFlags([S.id], { rating: a.rating === i ? null : i }) }, '★'));
@@ -469,6 +473,7 @@ function renderFilterPanel() {
     h('div', { class: 'fp-actions' }, reset));
 }
 $('#sel-rate').addEventListener('click', () => rateMenu([...S.sel]));
+$('#m-rate').addEventListener('click', () => { if (S.id) rateMenu([S.id]); });
 $('#btn-filter').addEventListener('click', () => {
   const p = $('#filter-panel');
   const open = p.classList.toggle('hidden') === false;
@@ -632,6 +637,8 @@ const SYNC_GROUPS = [
   ['detail', 'Details (Schärfen, Rauschreduzierung)', ['sharpen', 'nr']],
   ['effects', 'Effekte (Vignette, Körnung)', ['vignette', 'grain']],
   ['lens', 'Objektivkorrekturen', ['lens']],
+  ['masks', 'Masken', ['masks']],
+  ['spots', 'Reparieren (Bereichsreparatur)', ['spots']],
 ];
 async function sourceRecipe(id) {
   let info = await api(`/api/asset/${id}`);
@@ -650,7 +657,7 @@ async function openSync(ids) {
   if (S.recipe && S.info) srcs.push({ key: 'last', label: 'Zuletzt bearbeitetes Foto', sub: S.info.asset.name, get: async () => clone(S.recipe) });
   if (!srcs.length) { toast('Kopiere zuerst Einstellungen (Entwickeln → Kopieren) oder wähle mehrere Fotos – das erste dient dann als Vorlage.', { ms: 7000 }); return; }
   const radios = srcs.map((x, i) => h('input', { type: 'radio', name: 'sync-src', checked: i === 0 }));
-  const checks = SYNC_GROUPS.map(([k]) => h('input', { type: 'checkbox', checked: k !== 'wb' || ids.length > 0 }));
+  const checks = SYNC_GROUPS.map(([k]) => h('input', { type: 'checkbox', checked: k === 'masks' || k === 'spots' ? false : k !== 'wb' || ids.length > 0 }));
   const go = h('button', { class: 'primary' }, 'Übertragen');
   go.addEventListener('click', async () => {
     const src = srcs[radios.findIndex((r) => r.checked)];
@@ -790,6 +797,7 @@ async function openAsset(id) {
     S.px = px; S.mode = px.mode;
     R.setProxy(px);
     R.setLens(null); S.lens = null;
+    local.reset();
     let recipe = null, note = '';
     const vs = info.versions || [];
     const wanted = vs.find((v) => v.editId === S.pendingVersion);
@@ -811,6 +819,7 @@ async function openAsset(id) {
     updateSaveInfo();
     renderLocation();
     renderAlbums();
+    local.renderMasks(); local.renderSpots();
     loadLens();
     stageMsg(null);
     layout(); draw();
@@ -969,7 +978,9 @@ function draw() {
     rafPending = false;
     if (!S.px || S.view !== 'develop') return;
     const rec = S.before ? { ...defaultRecipe(S.mode), geometry: S.recipe.geometry } : S.recipe;
-    R.render(rec, S.mode, { view: viewRect, geometry: displayGeo(), bg: S.tool === 'crop' ? [0.06, 0.06, 0.06] : [0, 0, 0], clip: S.clip });
+    local.syncBrush();
+    R.render(rec, S.mode, { view: viewRect, geometry: displayGeo(), bg: S.tool === 'crop' ? [0.06, 0.06, 0.06] : [0, 0, 0], clip: S.clip, showMask: S.before ? -1 : local.showMask() });
+    if (S.tool === 'mask' || S.tool === 'heal') local.drawOverlay();
     histogramSoon();
     positionTile();
     tileSoon();
@@ -1346,6 +1357,9 @@ function gotoHistory(i) {
   const tgt = S.history[i].target;
   if (tgt !== undefined && tgt !== S.target) { S.target = tgt; renderVersions(); }
   rememberCrop();
+  if (S.maskSel >= (S.recipe.masks || []).length) S.maskSel = -1;
+  if (S.spotSel >= (S.recipe.spots || []).length) S.spotSel = -1;
+  local.renderMasks(); local.renderSpots();
   refreshControls(); renderHistory(); layout(); draw(); saveDraftSoon();
 }
 function renderHistory() {
@@ -1400,12 +1414,13 @@ function fmtNum(v, step) {
 }
 
 function slider(path, label, min, max, step = 1, opts = {}) {
-  const def = () => getPath(defaultRecipe(S.mode), path);
+  const def = () => opts.def ?? getPath(defaultRecipe(S.mode), path);
   const range = h('input', { type: 'range', min, max, step });
   const val = h('input', { type: 'text', class: 'val' });
   const lab = h('label', { title: 'Doppelklick: zurücksetzen' }, label);
   const row = h('div', { class: 'slider' }, lab, range, val);
-  const ctl = { path, refresh };
+  const ctl = { path, refresh, row, local: !!opts.local };
+  row.__ctl = ctl;
   if (opts.track) range.style.setProperty('--track', opts.track);
   const fmt = opts.fmt || ((v) => (opts.signed === false ? String(Math.round(v * 100) / 100) : fmtNum(v, step)));
   const set = (v, label2) => {
@@ -1462,18 +1477,21 @@ function slider(path, label, min, max, step = 1, opts = {}) {
   });
   function refresh() {
     if (!S.recipe) return;
-    const v = getPath(S.recipe, path);
+    let v;
+    try { v = getPath(S.recipe, path); } catch { return; }
+    if (v === undefined) return;
     range.value = v;
     if (document.activeElement !== val) val.value = fmt(v);
     row.classList.toggle('changed', Math.abs(v - def()) > 1e-9);
     if (opts.onRefresh) opts.onRefresh(v, range);
   }
   controls.push(ctl);
-  controlsByPath[path] = ctl;
+  if (!opts.local) controlsByPath[path] = ctl;
   return row;
 }
 
 function refreshControls() {
+  for (let i = controls.length - 1; i >= 0; i--) if (controls[i].local && !controls[i].row.isConnected) controls.splice(i, 1);
   controls.forEach((c) => c.refresh());
   renderHistory();
   if (curveUI) curveUI.draw();
@@ -1516,17 +1534,18 @@ function resetGroup(paths, label) {
 }
 
 /** checkbox bound to a recipe path */
-function check(path, label, after) {
+function check(path, label, after, isLocal = false) {
   const box = h('input', { type: 'checkbox' });
   const row = h('label', { class: 'check-row' }, box, h('span', {}, label));
-  const ctl = { path, refresh: () => { if (S.recipe) box.checked = !!getPath(S.recipe, path); } };
+  const ctl = { path, row, local: isLocal, refresh: () => { if (S.recipe) { try { box.checked = !!getPath(S.recipe, path); } catch { /* gone */ } } } };
+  row.__ctl = ctl;
   box.addEventListener('change', () => {
     setPath(S.recipe, path, box.checked);
     onChange(); commit(`${label}: ${box.checked ? 'an' : 'aus'}`);
     after?.();
   });
   controls.push(ctl);
-  controlsByPath[path] = ctl;
+  if (!isLocal) controlsByPath[path] = ctl;
   return row;
 }
 
@@ -1690,6 +1709,10 @@ function buildPanels() {
     slider('grain.size', 'Größe', 0, 100, 1, { signed: false }),
   ], resetGroup(['vignette', 'grain'], 'Effekte zurückgesetzt')), 'effects'));
 
+  // ------------------------------------------------ masks + spot removal
+  panelsEl.append(M(panel('masks', 'Masken', [local.masksBox]), 'masks'));
+  panelsEl.append(M(panel('spots', 'Reparieren', [local.spotsBox]), 'heal'));
+
   // ------------------------------------------------ lens corrections
   panelsEl.append(M(panel('lens', 'Objektivkorrekturen', [
     check('lens.profile', 'Profilkorrektur aktivieren', () => loadLens()),
@@ -1843,15 +1866,22 @@ function setTool(t) {
   $('#overlay').classList.toggle('hidden', t !== 'crop');
   updateToolButtons();
   layout(); draw();
+  local?.drawOverlay();
+  local?.renderSpots();
 }
 function updateToolButtons() {
   $('#btn-crop').classList.toggle('active', S.tool === 'crop');
   $('#btn-crop2')?.classList.toggle('active', S.tool === 'crop');
   $('#btn-wb')?.classList.toggle('active', S.tool === 'wb');
+  $('#btn-masks')?.classList.toggle('active', S.tool === 'mask');
+  $('#btn-heal')?.classList.toggle('active', S.tool === 'heal');
   $('#btn-before').classList.toggle('active', S.before);
   $('#before-badge').classList.toggle('hidden', !S.before);
 }
 $('#btn-crop').addEventListener('click', () => setTool(S.tool === 'crop' ? null : 'crop'));
+$('#btn-masks').addEventListener('click', () => { setTool(S.tool === 'mask' ? null : 'mask'); openPanel('masks'); });
+$('#btn-heal').addEventListener('click', () => { setTool(S.tool === 'heal' ? null : 'heal'); openPanel('spots'); });
+function openPanel(pid) { const d = document.querySelector(`#panels details[data-pid="${pid}"]`); if (d && !S.mobile) { d.open = true; d.scrollIntoView({ block: 'nearest' }); } }
 $('#btn-before').addEventListener('click', () => { S.before = !S.before; updateToolButtons(); draw(); });
 
 // ---------------------------------------------------------------- white balance
@@ -2456,6 +2486,9 @@ document.addEventListener('keydown', (e) => {
   if (mod && e.shiftKey && e.key.toLowerCase() === 'c') { e.preventDefault(); copySettings(); return; }
   if (mod && e.shiftKey && e.key.toLowerCase() === 'v') { e.preventDefault(); pasteSettings(); return; }
   if (mod) return;
+  if (local.key(e)) { e.preventDefault(); return; }
+  if ((e.key === 'q' || e.key === 'Q')) { setTool(S.tool === 'heal' ? null : 'heal'); return; }
+  if ((e.key === 'm' || e.key === 'M')) { setTool(S.tool === 'mask' ? null : 'mask'); return; }
   if (!e.altKey && S.info && flagKey(e, [S.id], S.info.asset)) return;
   if (e.key === 'j' || e.key === 'J') { toggleClip(3); return; }
   if (e.key === '\\') { S.before = !S.before; updateToolButtons(); draw(); }
@@ -2482,6 +2515,9 @@ function setCat(cat) {
   if (cat === S.mcat) cat = '';
   if (cat === 'crop' && S.tool !== 'crop') { S.prevCat = S.mcat || 'light'; setTool('crop'); }
   else if (cat !== 'crop' && S.tool === 'crop') setTool(null);
+  if (cat === 'heal') setTool('heal');
+  else if (cat === 'masks') setTool('mask');
+  else if (S.tool === 'heal' || S.tool === 'mask') setTool(null);
   S.mcat = cat;
   const dev = $('#develop');
   dev.dataset.cat = cat;
@@ -2564,6 +2600,17 @@ if ('serviceWorker' in navigator) {
 function init() {
   try { R = new Renderer(canvas); }
   catch (e) { document.body.innerHTML = `<p style="padding:40px">${e.message}</p>`; return; }
+  local = initLocal({
+    S, R, h, $, toast, draw, commit: (l) => commit(l), refreshControls, slider, check, eventToOut, outToSrc, srcToOut,
+    displayGeo, stage, canvas, setTool, viewRect: () => viewRect,
+    samplePx: (u, v) => {
+      const px = S.px; if (!px) return null;
+      const x = Math.round(u * px.w - 0.5), y = Math.round(v * px.h - 0.5);
+      if (x < 0 || y < 0 || x >= px.w || y >= px.h) return null;
+      const i = (y * px.w + x) * 3;
+      return [H2F[px.rgb[i]], H2F[px.rgb[i + 1]], H2F[px.rgb[i + 2]]];
+    },
+  });
   buildPanels();
   applyMobile();
   mobileQuery.addEventListener('change', applyMobile);

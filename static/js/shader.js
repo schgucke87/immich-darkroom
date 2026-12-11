@@ -39,6 +39,11 @@ uniform float uGradP, uGradK;
 uniform float uVigAmt, uVigMid, uVigFeather;
 uniform float uGrainAmt, uGrainCell, uAspect;
 uniform int uClip;       // 1 highlights, 2 shadows
+// local adjustments: masks (rows 0-7) and spots (rows 8-39) in a data texture
+uniform sampler2D uPar, uBr0, uBr1;
+uniform int uMaskN, uSpotN, uMkShow;
+uniform vec2 uSrcAsp;    // (W, H) / long edge
+uniform float uTemp, uTint;
 
 out vec4 outColor;
 
@@ -75,22 +80,63 @@ vec3 fromOklab(vec3 o){
               -0.0041960863*l - 0.7034186147*m + 1.7076147010*s);
 }
 
-float toneRaw(float c){
+// tone curve parameters (lo, hi, al, ar) from contrast/whites/blacks (/100)
+vec4 toneP(float con, float wh, float bl){
+  float m = 0.16 * exp2(con * 0.85);
+  float hi = min(5.0, max(0.6, 2.6 - wh * 1.5));
+  float lo = min(-min(10.0, 2.9 * YG / m) - bl * 2.5, -1.0);
+  return vec4(lo, hi, min(3.0, m * (-lo) / YG), min(3.0, m * hi / (1.0 - YG)));
+}
+float toneRaw(float c, vec4 tp){
   float u = log2(max(c, exp2(-20.0)) / GREY);
   if (u < 0.0) {
-    float s = clamp((u - uLo) / (-uLo), 0.0, 1.0);
-    return YG * ((3.0 - uAl)*s*s + (uAl - 2.0)*s*s*s);
+    float s = clamp((u - tp.x) / (-tp.x), 0.0, 1.0);
+    return YG * ((3.0 - tp.z)*s*s + (tp.z - 2.0)*s*s*s);
   }
-  float s = clamp(u / uHi, 0.0, 1.0);
-  return YG + (1.0 - YG) * (uAr*s + (3.0 - 2.0*uAr)*s*s + (uAr - 2.0)*s*s*s);
+  float s = clamp(u / tp.y, 0.0, 1.0);
+  return YG + (1.0 - YG) * (tp.w*s + (3.0 - 2.0*tp.w)*s*s + (tp.w - 2.0)*s*s*s);
 }
-float toneDisp(float c){
+float toneDisp(float c, float con, float wh, float bl){
   float y = clamp(srgbEnc(c), 0.0, 1.0);
   float S = y*y*(3.0 - 2.0*y);
-  y = y + uContrast*0.8*(S - y);
-  float bk = -uBlacks*0.15;
-  float wt = 1.0 - uWhites*0.2;
+  y = y + con*0.8*(S - y);
+  float bk = -bl*0.15;
+  float wt = 1.0 - wh*0.2;
   return (y - bk) / (wt - bk);
+}
+vec3 wbM(float temp, float tint){
+  float a = temp / 100.0 * 0.9, t = tint / 100.0 * 0.6;
+  vec3 m = vec3(exp2(a), exp2(-t), exp2(-a));
+  return m / dot(m, YC);
+}
+vec4 par(int row, int col){ return texelFetch(uPar, ivec2(col, row), 0); }
+// weight of mask i (see engine.mask_weight)
+float maskW(int i, vec2 P, vec2 uv, float lum){
+  vec4 inf = par(i, 0);           // type (1 linear, 2 radial, 0 brush), invert, has strokes, -
+  vec4 g = par(i, 1);
+  vec4 g2 = par(i, 2);            // radial cos, sin, feather; range on
+  float w = 0.0;
+  if (inf.x == 1.0) {
+    vec2 d = g.zw - g.xy;
+    float t = dot(P - g.xy, d) / max(dot(d, d), 1e-9);
+    w = 1.0 - smoothstep(0.0, 1.0, t);
+  } else if (inf.x == 2.0) {
+    vec2 d = P - g.xy;
+    vec2 q = vec2(g2.x*d.x + g2.y*d.y, -g2.y*d.x + g2.x*d.y);
+    float e = length(q / max(g.zw, vec2(1e-6)));
+    w = 1.0 - smoothstep(1.0 - g2.z, 1.0, e);
+  }
+  if (inf.z > 0.0) {
+    vec4 b = i < 4 ? texture(uBr0, uv) : texture(uBr1, uv);
+    int k = i - (i < 4 ? 0 : 4);
+    w = clamp(w + b[k] * 2.0 - 1.0, 0.0, 1.0);
+  }
+  if (inf.y > 0.0) w = 1.0 - w;
+  if (g2.w > 0.0) {
+    vec4 rg = par(i, 3);
+    w *= smoothstep(rg.x - rg.z, rg.x, lum) * (1.0 - smoothstep(rg.y, rg.y + rg.z, lum));
+  }
+  return w;
 }
 
 float hslInterp(float h, float vals[8]){
@@ -175,24 +221,63 @@ void main(){
   vec3 rgb = vec3(texture(uSrc, ur).r, texture(uSrc, ug).g, texture(uSrc, ub).b) * vg;
   float lt = texture(uLt, ug).r, lc = texture(uLc, ug).r, lb = texture(uLb, ug).r;
 
+  // ---- spot removal: copy from the source circle (heal: with colour gain)
+  vec2 P = uv * uSrcAsp;
+  for (int i = 0; i < 32; i++) {
+    if (i >= uSpotN) break;
+    vec4 a = par(8 + i, 0), b = par(8 + i, 1);
+    float d = distance(P, a.xy);
+    if (d >= b.x) continue;
+    float wgt = (1.0 - smoothstep(b.x * (1.0 - b.y), b.x, d)) * b.z;
+    vec3 gn = par(8 + i, 2).rgb;
+    vec2 sr, sg, sb; float sv;
+    lensUV(uv + (a.zw - a.xy) / uSrcAsp, sr, sg, sb, sv);
+    vec3 rs = vec3(texture(uSrc, sr).r, texture(uSrc, sg).g, texture(uSrc, sb).b) * sv * gn;
+    float lg = log2(max(dot(gn, YC), 1e-6));
+    rgb = mix(rgb, rs, wgt);
+    lt = mix(lt, texture(uLt, sg).r + lg, wgt);
+    lc = mix(lc, texture(uLc, sg).r + lg, wgt);
+    lb = mix(lb, texture(uLb, sg).r + lg, wgt);
+  }
+
+  // ---- masks: global settings + weighted mask adjustments
+  float ev = uEV, con = uContrast, hl = uHL, sh = uSH, whi = uWhites, blk = uBlacks;
+  float temp = uTemp, tint = uTint, sat = uSat, clar = uClar, dhz = uDehaze, tex = uTex;
+  float lum = 0.0;
+  if (uMaskN > 0) {
+    float Yg = dot(rgb * uWB * exp2(uEV), YC);
+    lum = clamp(uMode == 0 ? toneRaw(Yg, vec4(uLo, uHi, uAl, uAr)) : toneDisp(Yg, uContrast, uWhites, uBlacks), 0.0, 1.0);
+  }
+  for (int i = 0; i < 8; i++) {
+    if (i >= uMaskN) break;
+    if (par(i, 0).w == 0.0) continue; // off or without adjustments
+    float w = maskW(i, P, uv, lum);
+    vec4 a1 = par(i, 4), a2 = par(i, 5), a3 = par(i, 6);
+    ev += w * a1.x; con += w * a1.y; hl += w * a1.z; sh += w * a1.w;
+    whi += w * a2.x; blk += w * a2.y; clar += w * a2.z; dhz += w * a2.w;
+    tex += w * a3.x; sat += w * a3.y; temp += w * a3.z; tint += w * a3.w;
+  }
+
   // ---- white balance, exposure
-  rgb = rgb * uWB * exp2(uEV);
+  rgb = rgb * (uMaskN > 0 ? wbM(temp, tint) : uWB) * exp2(ev);
   float Y = dot(rgb, YC);
   float v = log2(max(Y, 1e-7) / GREY);
 
   // ---- local tone (shadows/highlights/clarity/texture/dehaze)
-  float off = uEV - log2(GREY);
+  float off = ev - log2(GREY);
   float bt = lt + off, bc = lc + off, bb = lb + off;
-  float bb2 = bb + uSH*1.6*(1.0 - smoothstep(-6.0, 0.5, bb)) + uHL*1.6*smoothstep(-1.5, 2.5, bb);
+  float bb2 = bb + sh*1.6*(1.0 - smoothstep(-6.0, 0.5, bb)) + hl*1.6*smoothstep(-1.5, 2.5, bb);
   float v2 = bb2 + (v - bb);
   float mid = smoothstep(-8.0, -3.0, v) * (1.0 - smoothstep(1.5, 3.5, v));
-  v2 += uClar*0.7*(v - bc)*mid + uTex*0.8*(v - bt) + uDehaze*0.5*(v - bb);
+  v2 += clar*0.7*(v - bc)*mid + tex*0.8*(v - bt) + dhz*0.5*(v - bb);
   rgb *= exp2(clamp(v2 - v, -12.0, 12.0));
 
   // ---- tone mapping
   vec3 y;
-  if (uMode == 0) y = vec3(toneRaw(rgb.r), toneRaw(rgb.g), toneRaw(rgb.b));
-  else y = vec3(toneDisp(rgb.r), toneDisp(rgb.g), toneDisp(rgb.b));
+  if (uMode == 0) {
+    vec4 tp = uMaskN > 0 ? toneP(con, whi, blk) : vec4(uLo, uHi, uAl, uAr);
+    y = vec3(toneRaw(rgb.r, tp), toneRaw(rgb.g, tp), toneRaw(rgb.b, tp));
+  } else y = vec3(toneDisp(rgb.r, con, whi, blk), toneDisp(rgb.g, con, whi, blk), toneDisp(rgb.b, con, whi, blk));
 
   // ---- colour (Oklab)
   vec3 lin = m2020to709(srgbDec3(clamp(y, 0.0, 1.0)));
@@ -205,7 +290,7 @@ void main(){
   C = C * (1.0 + ss);
   L = L + ls*0.2*smoothstep(0.02, 0.12, C);
   C = C * (1.0 + uVib*1.2*(1.0 - smoothstep(0.0, 0.2, C)));
-  C = C * (1.0 + uSat) * (1.0 + uDehaze*0.2);
+  C = C * (1.0 + sat) * (1.0 + dhz*0.2);
   C = max(C, 0.0);
   float hr = radians(h);
   float A = C*cos(hr), B = C*sin(hr);
@@ -241,6 +326,7 @@ void main(){
     y += (n - 0.5)*uGrainAmt*0.25*wgt;
   }
   y = clamp(y, 0.0, 1.0);
+  if (uMkShow >= 0) y = mix(y, vec3(1.0, 0.12, 0.12), 0.55 * maskW(uMkShow, P, uv, lum));
   if ((uClip & 1) != 0 && max(y.r, max(y.g, y.b)) >= 0.998) y = vec3(1.0, 0.1, 0.1);
   else if ((uClip & 2) != 0 && max(y.r, max(y.g, y.b)) <= 0.004) y = vec3(0.15, 0.4, 1.0);
   outColor = vec4(y, 1.0);
@@ -326,6 +412,52 @@ export class Renderer {
     this.lutKey = '';
     this.lens = null;
     this.setLens(null);
+    this.localKey = null;
+    const mid = new Uint8Array([128, 128, 128, 128]);
+    this.setBrush(mid, mid, 1, 1);
+  }
+
+  /** masks + spots -> parameter texture (see maskW / spot loop in the shader) */
+  _setLocal(r) {
+    const masks = (r.masks || []).slice(0, 8), spots = (r.spots || []).slice(0, 32);
+    const key = JSON.stringify([masks.map((m) => [m.type, m.on, m.invert, m.geo, m.range, m.adj, (m.strokes || []).length]), spots]);
+    if (key === this.localKey) return;
+    this.localKey = key;
+    const d = new Float32Array(8 * 40 * 4);
+    const set = (row, col, v) => d.set(v, (row * 8 + col) * 4);
+    const ADJ = ['exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks', 'clarity', 'dehaze', 'texture', 'saturation', 'temp', 'tint'];
+    masks.forEach((m, i) => {
+      const a = m.adj || {};
+      const active = m.on !== false && ADJ.some((k) => a[k]);
+      const g = m.geo || {};
+      const type = m.type === 'linear' && m.geo ? 1 : m.type === 'radial' && m.geo ? 2 : 0;
+      set(i, 0, [type, m.invert ? 1 : 0, (m.strokes || []).length ? 1 : 0, active ? 1 : 0]);
+      if (type === 1) set(i, 1, [g.ax ?? 0, g.ay ?? 0, g.bx ?? 0, g.by ?? 0.1]);
+      if (type === 2) set(i, 1, [g.cx ?? 0.5, g.cy ?? 0.5, g.rx ?? 0.1, g.ry ?? 0.1]);
+      const an = ((g.angle || 0) * Math.PI) / 180;
+      const rg = m.range || {};
+      set(i, 2, [Math.cos(an), Math.sin(an), Math.max((g.feather ?? 50) / 100, 0.001), rg.on ? 1 : 0]);
+      set(i, 3, [(rg.lo ?? 0) / 100, (rg.hi ?? 100) / 100, Math.max((rg.smooth ?? 20) / 100, 0.001), 0]);
+      const q = (k) => (a[k] || 0) / 100;
+      set(i, 4, [a.exposure || 0, q('contrast'), q('highlights'), q('shadows')]);
+      set(i, 5, [q('whites'), q('blacks'), q('clarity'), q('dehaze')]);
+      set(i, 6, [q('texture'), q('saturation'), a.temp || 0, a.tint || 0]);
+    });
+    spots.forEach((p, i) => {
+      set(8 + i, 0, [p.x, p.y, p.sx ?? p.x, p.sy ?? p.y]);
+      set(8 + i, 1, [p.r, Math.max((p.feather ?? 50) / 100, 0.001), (p.opacity ?? 100) / 100, 0]);
+      set(8 + i, 2, p.mode === 'clone' ? [1, 1, 1, 0] : [...(p.g || [1, 1, 1]), 0]);
+    });
+    const gl = this.gl;
+    this._tex('par', 8, gl.RGBA32F, gl.RGBA, gl.FLOAT, 8, 40, d, gl.NEAREST);
+    this.maskN = masks.length; this.spotN = spots.length;
+  }
+
+  /** brush masks: two RGBA8 images (4 masks each), value = (e + 1) / 2 */
+  setBrush(a, b, w, h) {
+    const gl = this.gl;
+    this._tex('br0', 9, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, w, h, a, gl.LINEAR);
+    this._tex('br1', 10, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, w, h, b, gl.LINEAR);
   }
 
   /** lens profile from /api/lens (grids), or null */
@@ -401,13 +533,22 @@ export class Renderer {
     gl.useProgram(this.prog);
     gl.bindVertexArray(this.vao);
     this._setLut(recipe.curve);
-    const names = ['src', 't', 'c', 'b', 'lut', 'lensA', 'lensB'];
-    const unames = ['uSrc', 'uLt', 'uLc', 'uLb', 'uLut', 'uLensA', 'uLensB'];
+    this._setLocal(recipe);
+    const names = ['src', 't', 'c', 'b', 'lut', 'lensA', 'lensB', null, 'par', 'br0', 'br1'];
+    const unames = ['uSrc', 'uLt', 'uLc', 'uLb', 'uLut', 'uLensA', 'uLensB', null, 'uPar', 'uBr0', 'uBr1'];
     names.forEach((n, i) => {
+      if (!n) return;
       gl.activeTexture(gl.TEXTURE0 + i);
       gl.bindTexture(gl.TEXTURE_2D, this.tex[n]);
       gl.uniform1i(this.u[unames[i]], i);
     });
+    gl.uniform1i(this.u.uMaskN, this.maskN);
+    gl.uniform1i(this.u.uSpotN, this.spotN);
+    gl.uniform1i(this.u.uMkShow, opts.showMask ?? -1);
+    const Ls = Math.max(px.w, px.h);
+    gl.uniform2f(this.u.uSrcAsp, px.w / Ls, px.h / Ls);
+    gl.uniform1f(this.u.uTemp, recipe.temp);
+    gl.uniform1f(this.u.uTint, recipe.tint);
     const U = this.u;
     const r = recipe;
     const [w1, h1] = geo.rot % 2 ? [px.h, px.w] : [px.w, px.h];

@@ -19,6 +19,7 @@ const port = server.address().port;
 fs.writeFileSync(path.join(dir, 't.html'), `<canvas id=c></canvas><script type=module>
 import { Renderer, parseProxy } from '/static/js/shader.js';
 import { mergeRecipe } from '/static/js/recipe.js';
+import { brushTextures } from '/static/js/local.js';
 window.run = async () => {
   const buf = await (await fetch('/data/proxy.bin')).arrayBuffer();
   const px = parseProxy(buf);
@@ -30,6 +31,7 @@ window.run = async () => {
     const r = mergeRecipe(rr, mode);
     const [ow, oh] = R.outputSize(r.geometry);
     cv.width = Math.round(ow); cv.height = Math.round(oh);
+    const bt = brushTextures(r, px.w, px.h); R.setBrush(bt.a, bt.b, bt.bw, bt.bh);
     R.render(r, mode);
     const gl = R.gl; const d = new Uint8Array(cv.width * cv.height * 4);
     gl.readPixels(0, 0, cv.width, cv.height, gl.RGBA, gl.UNSIGNED_BYTE, d);

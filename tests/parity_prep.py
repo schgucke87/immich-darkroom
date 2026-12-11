@@ -52,6 +52,21 @@ recipes.append(r)
 r = E.default_recipe(dec.mode)
 r['lens'].update(profile=False, manual=-40, manualVig=40)
 recipes.append(r)
+# masks + spots
+L = max(w, h); ax, ay = w / L, h / L
+r = E.default_recipe(dec.mode)
+lin = E.default_mask('linear'); lin['geo'] = {'ax': 0.2, 'ay': 0.0, 'bx': 0.2, 'by': 0.4}; lin['adj'].update(exposure=-1.2, temp=-30, saturation=20)
+rad = E.default_mask('radial'); rad['geo'] = {'cx': 0.55 * ax, 'cy': 0.5 * ay, 'rx': 0.2, 'ry': 0.12, 'angle': 20, 'feather': 60}
+rad['invert'] = True; rad['range'] = {'on': True, 'lo': 30, 'hi': 80, 'smooth': 15}; rad['adj'].update(exposure=0.8, contrast=40, clarity=50, shadows=30)
+bru = E.default_mask('brush'); bru['strokes'] = [
+    {'erase': False, 'r': 0.05, 'feather': 70, 'flow': 80, 'pts': [0.1 * ax, 0.7 * ay, 0.3 * ax, 0.8 * ay, 0.5 * ax, 0.75 * ay]},
+    {'erase': True, 'r': 0.03, 'feather': 40, 'flow': 100, 'pts': [0.3 * ax, 0.7 * ay, 0.3 * ax, 0.9 * ay]}]
+bru['adj'].update(exposure=1.5, whites=30, blacks=-20, dehaze=30, texture=40, tint=20, highlights=-50)
+r['masks'] = [lin, rad, bru]
+r['spots'] = [{'x': 0.3 * ax, 'y': 0.3 * ay, 'sx': 0.4 * ax, 'sy': 0.3 * ay, 'r': 0.03, 'feather': 50, 'opacity': 100, 'mode': 'heal', 'g': [1.1, 0.95, 0.9]},
+              {'x': 0.7 * ax, 'y': 0.6 * ay, 'sx': 0.75 * ax, 'sy': 0.7 * ay, 'r': 0.05, 'feather': 30, 'opacity': 80, 'mode': 'clone'}]
+r['lens'].update(profile=True)
+recipes.append(r)
 (outdir / 'recipes.json').write_text(json.dumps({'mode': dec.mode, 'recipes': recipes, 'lens': LZ.public(prof)}))
 for i, rr in enumerate(recipes):
     y = E.render(p16, maps, dec.mode, rr, spatial=False, lens=prof)
