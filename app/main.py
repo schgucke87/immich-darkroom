@@ -27,6 +27,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import engine as E
 from .auth import Auth, safe_next, slow_fail
+from .cleanup import Cleanup
 from .immich import Immich, ImmichError, from_env
 
 log = logging.getLogger("darkroom")
@@ -317,8 +318,16 @@ async def asset_info(asset_id: str):
     a = await immich.asset(asset_id)
     meta = await immich.get_metadata(asset_id, META_KEY) or {}
     source_id = meta.get("sourceId")
+    note = None
     if source_id:  # this is an edit we produced -> open the source instead
-        return {"redirect": source_id, "editOf": source_id}
+        try:
+            src = await immich.asset(source_id)
+        except ImmichError:
+            src = None
+        if src and not src.get("isTrashed"):
+            return {"redirect": source_id, "editOf": source_id}
+        note = "Das Original wurde gelöscht – die Bearbeitung wird als eigenständiges Foto geöffnet."
+        meta = {}
     draft = read_draft(asset_id)
     exif = a.get("exifInfo") or {}
     return {
@@ -326,6 +335,7 @@ async def asset_info(asset_id: str):
         "exif": {k: exif.get(k) for k in ("make", "model", "lensModel", "fNumber", "exposureTime", "iso", "focalLength", "dateTimeOriginal")},
         "saved": meta.get("recipe"),
         "editId": meta.get("editId"),
+        "note": note,
         "savedAt": meta.get("savedAt"),
         "draft": draft,
     }
@@ -498,6 +508,32 @@ async def export(asset_id: str, body: dict = Body(...)):
     )
     _draft_path(asset_id).unlink(missing_ok=True)
     return {"ok": True, "editId": new_id, "width": w, "height": h, "seconds": round(time.time() - t0, 1), "warnings": warnings}
+
+
+# ------------------------------------------------------------------ cleanup
+cleanup = Cleanup(lambda: immich, DATA)
+
+
+@app.get("/api/cleanup")
+async def cleanup_list(refresh: bool = False):
+    if refresh or cleanup.result is None:
+        return await cleanup.scan()
+    return cleanup.result
+
+
+@app.post("/api/cleanup/trash")
+async def cleanup_trash(body: dict = Body(...)):
+    ids = [str(i) for i in body.get("ids") or []]
+    if not ids:
+        raise HTTPException(400, "Keine Fotos ausgewählt")
+    try:
+        res = await cleanup.trash(ids)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    for oid in res["trashed"]:
+        _draft_path(oid).unlink(missing_ok=True)
+        _mem.pop(oid, None)
+    return res
 
 
 # ------------------------------------------------------------------ static

@@ -20,7 +20,7 @@ def add_asset(name, data, created="2023-05-01T10:00:00.000Z", fav=False):
     ASSETS[aid] = {"id": aid, "originalFileName": name, "data": data, "type": "IMAGE",
         "checksum": base64.b64encode(hashlib.sha1(data).digest()).decode(), "fileCreatedAt": created,
         "fileModifiedAt": created, "localDateTime": created, "isFavorite": fav, "isTrashed": False,
-        "stackId": None, "albums": set(), "exifInfo": {"make": "Test", "model": "Cam", "description": ""}}
+        "stackId": None, "albums": set(), "exifInfo": {"make": "Test", "model": "Cam", "description": "", "fileSizeInByte": len(data)}}
     return aid
 
 @app.middleware("http")

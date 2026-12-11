@@ -1,4 +1,5 @@
 import { Renderer, parseProxy } from './shader.js';
+import { initTools } from './tools.js';
 import {
   defaultRecipe, mergeRecipe, clone, curveLut, wbMult, wbFromNeutral, isDefaultCurve,
   HSL_NAMES, HSL_COLORS,
@@ -85,9 +86,12 @@ let R = null; // renderer
 window.__darkroom = S; // for debugging / tests
 
 // ====================================================================== routing
+let tools = null;
 function route() {
   const m = location.hash.match(/^#\/edit\/([0-9a-f-]+)/i);
+  const t = location.hash.match(/^#\/tools(?:\/([\w-]+))?/);
   if (m) { if (S.id !== m[1]) openAsset(m[1]); showView('develop'); }
+  else if (t) { showView('tools'); tools.open(t[1]); }
   else showView('library');
 }
 window.addEventListener('hashchange', route);
@@ -96,6 +100,7 @@ function showView(v) {
   S.view = v;
   $('#library').classList.toggle('hidden', v !== 'library');
   $('#develop').classList.toggle('hidden', v !== 'develop');
+  $('#tools').classList.toggle('hidden', v !== 'tools');
   $('#dev-tools').classList.toggle('hidden', v !== 'develop');
   $$('.mode-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
   if (v === 'develop') requestAnimationFrame(() => { layout(); draw(); });
@@ -103,6 +108,7 @@ function showView(v) {
 }
 $$('.mode-btn').forEach((b) => b.addEventListener('click', () => {
   if (b.dataset.view === 'library') location.hash = '#/';
+  else if (b.dataset.view === 'tools') location.hash = '#/tools';
   else if (S.id) location.hash = `#/edit/${S.id}`;
   else toast('Wähle zuerst ein Foto in der Bibliothek.');
 }));
@@ -215,6 +221,7 @@ async function openAsset(id) {
     S.px = px; S.mode = px.mode;
     R.setProxy(px);
     let recipe = null, note = '';
+    if (info.note) note = info.note;
     if (info.draft) { recipe = info.draft; note = 'Ungespeicherte Änderungen wiederhergestellt.'; }
     else if (info.saved) { recipe = info.saved; note = 'Gespeicherte Bearbeitung geladen.'; }
     S.recipe = mergeRecipe(recipe, S.mode);
@@ -1252,6 +1259,7 @@ function init() {
   try { R = new Renderer(canvas); }
   catch (e) { document.body.innerHTML = `<p style="padding:40px">${e.message}</p>`; return; }
   buildPanels();
+  tools = initTools({ $, h, api, toast, modal });
   // keep crop valid when the angle slider moves
   const angleCtl = controlsByPath['geometry.angle'];
   const origRefresh = angleCtl.refresh;

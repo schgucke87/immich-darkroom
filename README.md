@@ -29,6 +29,23 @@ Sie greift über die Immich-API auf deine Bibliothek zu. Das **Original bleibt i
    Öffnest du das Foto später wieder, sind alle Regler wie zuvor. Speicherst du erneut,
    wandert die vorherige Bearbeitung (optional) in den Papierkorb.
 
+## Aufräumen: Originale löschen, Bearbeitung behalten
+
+Unter **Aufräumen → Originale mit Bearbeitung** listet Darkroom alle Originale, zu denen eine mit
+Darkroom gespeicherte Bearbeitung existiert, mit Dateigröße und Summe (Filter „Nur RAW-Originale“).
+Ausgewählte Originale wandern in den **Immich-Papierkorb**:
+
+- Vorher prüft Darkroom bei jedem Foto erneut, ob die Bearbeitung in Immich noch existiert und auf
+  dieses Original verweist. Sonst wird es übersprungen.
+- Speicherplatz wird erst frei, wenn der Papierkorb geleert ist. Bis dahin lassen sich die Originale
+  in Immich wiederherstellen.
+- Danach ist kein Nachbearbeiten mit den alten Reglern mehr möglich, denn die Einstellungen hängen am Original.
+  Öffnest du die Bearbeitung später in Darkroom, wird sie als eigenständiges Foto geöffnet.
+- Originale aus externen Bibliotheken werden angezeigt, sind aber nicht auswählbar, weil Löschen dort keinen Platz freigibt.
+
+Gefunden werden Bearbeitungen über den Dateinamen (`*_edit.*`) und den Verweis auf das Original
+in den Immich-Metadaten, also auch solche, die vor dieser Funktion gespeichert wurden.
+
 ## Installation auf Unraid
 
 ### 1. Image bauen lassen (einmalig)
