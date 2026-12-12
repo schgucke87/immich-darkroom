@@ -133,8 +133,13 @@ async function albumsAndNav(viewport, mobile) {
     ok(await page.isHidden('#coll-album'), 'mobile: album closed with ×');
     // open a photo: navigation hides, back shows it again
     await page.click('#grid .cell >> nth=0');
+    await page.waitForFunction(() => document.body.dataset.view === 'viewer');
+    ok(await page.isHidden('#m-nav'), 'mobile: no navigation in the viewer');
+    await page.click('#btn-view-edit');
     await page.waitForFunction(() => window.__darkroom.px);
     ok(await page.isHidden('#m-nav'), 'mobile: no navigation while developing');
+    await page.click('#m-back');
+    await page.waitForFunction(() => document.body.dataset.view === 'viewer');
     await page.click('#m-back');
     await page.waitForFunction(() => document.body.dataset.view === 'library');
     ok(await page.isVisible('#m-nav'), 'mobile: navigation back in the library');

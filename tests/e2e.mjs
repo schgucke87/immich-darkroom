@@ -16,6 +16,7 @@ await page.waitForTimeout(2500);
 await shot('01-library');
 
 await page.click('.cell[title="IMG_0001.CR2"]');
+await page.click('#btn-view-edit'); // library -> viewer -> editor
 await page.waitForFunction(() => window.__darkroom?.px && window.__darkroom.recipe && document.querySelector('#stage-msg').classList.contains('hidden'), null, { timeout: 60000 });
 await page.waitForTimeout(800);
 await shot('02-develop-default');
@@ -84,6 +85,7 @@ await shot('09-saved');
 await page.goto(base + '/#/');
 await page.waitForSelector('.cell img');
 await page.click('.cell[title="PHONE_0003.jpg"]');
+await page.click('#btn-view-edit'); // library -> viewer -> editor
 await page.waitForFunction(() => window.__darkroom?.px && window.__darkroom.recipe && document.querySelector('#stage-msg').classList.contains('hidden'), null, { timeout: 60000 });
 await page.waitForTimeout(600);
 await shot('10-jpeg');

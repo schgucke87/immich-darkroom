@@ -17,7 +17,7 @@
 </head>
 <body>
 <header id="topbar">
-  <button id="m-back" class="m-only icon-btn" title="Zur Bibliothek" aria-label="Zur Bibliothek"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+  <button id="m-back" class="icon-btn" title="Zurück" aria-label="Zurück"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
   <div class="brand"><span class="logo"></span><span class="brand-text">Darkroom</span></div>
   <nav class="modes">
     <button data-view="library" class="mode-btn">Bibliothek</button>
@@ -25,6 +25,14 @@
     <button data-view="develop" class="mode-btn d-only">Entwickeln</button>
     <button data-view="tools" class="mode-btn">Werkzeuge</button>
   </nav>
+  <div id="view-tools" class="tools hidden">
+    <span id="v-name" class="file-name"></span>
+    <span id="v-rating" class="rating d-only"></span>
+    <button id="v-rate" class="icon-btn m-only" title="Bewerten" aria-label="Bewerten"><svg viewBox="0 0 24 24"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/></svg></button>
+    <button id="v-btn-info" class="icon-btn" title="Foto-Infos ein/aus (I)" aria-label="Foto-Infos" aria-pressed="false"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6"/><path d="M12 7.5v.01"/></svg></button>
+    <button id="v-btn-exif" class="tool-btn" title="Alle EXIF-Daten (Umschalt+I)">EXIF</button>
+    <button id="btn-view-edit" class="primary" title="Bearbeiten (E)"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg><span>Bearbeiten</span></button>
+  </div>
   <div id="dev-tools" class="tools hidden">
     <span id="file-name" class="file-name"></span>
     <span id="rating" class="rating d-only"></span>
@@ -42,6 +50,7 @@
     <button id="btn-100" class="d-only" title="100 % (Z)">1:1</button>
     <span id="zoom-label" class="muted d-only"></span>
     <span class="sep d-only"></span>
+    <button id="btn-panels" class="icon-btn d-only" title="Seitenleisten aus-/einblenden (Tab)" aria-label="Seitenleisten aus-/einblenden" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 4v16M16 4v16"/></svg></button>
     <button id="btn-discard" class="tool-btn hidden" title="Ungespeicherte Änderungen verwerfen – zurück zum gespeicherten Stand (rückgängig machbar)" aria-label="Änderungen verwerfen"><span class="d-only">✕ Verwerfen</span><svg class="m-only" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9l6 6M15 9l-6 6"/></svg></button>
     <div class="split" id="save-split">
       <button id="btn-save" class="primary" title="In Immich speichern (Strg+S)"><span class="lbl">Speichern</span></button>
@@ -127,11 +136,27 @@
   </section>
 
   <!-- ======================= DEVELOP ======================= -->
+  <section id="viewer" class="view hidden">
+    <div id="v-stage" class="v-stage">
+      <img id="v-img" class="v-img" alt="" draggable="false">
+      <img id="v-peek" class="v-img hidden" alt="" draggable="false">
+      <button id="v-prev" class="v-nav prev" title="Vorheriges Foto (←)" aria-label="Vorheriges Foto"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <button id="v-next" class="v-nav next" title="Nächstes Foto (→)" aria-label="Nächstes Foto"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+      <div id="v-badge" class="v-badge hidden"></div>
+      <div id="v-info" class="photo-info hidden" aria-live="polite"></div>
+      <div id="v-msg" class="stage-msg hidden"></div>
+    </div>
+  </section>
+
   <section id="develop" class="view hidden">
     <aside class="side left" data-m="presets">
       <details open class="panel hidden" id="versions-panel">
         <summary>Versionen</summary>
         <div class="panel-body"><ul id="versions" class="list history"></ul></div>
+      </details>
+      <details open class="panel" id="exif-panel">
+        <summary>Metadaten (EXIF)</summary>
+        <div class="panel-body" id="exif-body"></div>
       </details>
       <details open class="panel" id="loc-panel">
         <summary>Standort</summary>
@@ -178,6 +203,7 @@
       <div id="before-badge" class="badge hidden">Vorher</div>
       <button id="btn-info" class="stage-info-btn" title="Foto-Infos ein/aus (I)" aria-label="Foto-Infos" aria-pressed="false"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6"/><path d="M12 7.5v.01"/></svg></button>
       <div id="photo-info" class="photo-info hidden" aria-live="polite"></div>
+      <button id="m-panels" class="stage-panels-btn m-only" title="Bearbeitungsleiste ausblenden" aria-label="Bearbeitungsleiste aus-/einblenden" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
     </div>
 
     <aside class="side right" id="right">

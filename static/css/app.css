@@ -245,9 +245,12 @@ body.mobile .mode-btn { font-size: 15px; padding: 6px 8px; }
 body.mobile[data-view=develop] .brand,
 body.mobile[data-view=develop] .modes,
 body.mobile[data-view=develop] .conn,
-body.mobile[data-view=develop] #btn-logout { display: none; }
+body.mobile[data-view=develop] #btn-logout,
+body.mobile[data-view=viewer] .brand,
+body.mobile[data-view=viewer] .conn,
+body.mobile[data-view=viewer] #btn-logout { display: none; }
 body.mobile #m-back svg { width: 26px; height: 26px; }
-body.mobile:not([data-view=develop]) #m-back { display: none !important; }
+body:not([data-view=develop]):not([data-view=viewer]) #m-back { display: none !important; }
 body.mobile .tools { gap: 2px; }
 body.mobile .file-name { display: none; }
 body.mobile #topbar .tools .icon-btn, body.mobile #btn-before { width: 40px; height: 40px; padding: 0; background: transparent; border: none; display: inline-flex; align-items: center; justify-content: center; }
@@ -359,7 +362,7 @@ body.mobile #versions .v-del, .coarse #versions .v-del { opacity: .8; padding: 6
 #btn-settings:hover { color: var(--fg); }
 #btn-settings svg { width: 19px; height: 19px; }
 #btn-install:not(.hidden) ~ #btn-settings { margin-left: 0; }
-body.mobile[data-view=develop] #btn-settings { display: none; }
+body.mobile[data-view=develop] #btn-settings, body.mobile[data-view=viewer] #btn-settings { display: none; }
 body.mobile .split #btn-save { border-radius: 18px 0 0 18px; padding: 7px 10px 7px 14px; margin-left: 6px; }
 body.mobile .split .caret { border-radius: 0 18px 18px 0; padding: 0 9px 0 7px; }
 .settings h4 { margin: 16px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); }
@@ -616,16 +619,16 @@ body:not(.mobile) #coll-album { display: none; }
 /* ---- mobile: bottom navigation (like the Immich app) */
 .m-nav { display: none; }
 body.mobile .m-nav { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; height: calc(58px + env(safe-area-inset-bottom)); padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); background: var(--bar); border-top: 1px solid var(--line); }
-body.mobile[data-view=develop] .m-nav { display: none; }
+body.mobile[data-view=develop] .m-nav, body.mobile[data-view=viewer] .m-nav { display: none; }
 .m-nav-btn { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; background: transparent; border: 0; border-radius: 0; color: var(--muted); font-size: 11px; padding: 6px 0 4px; }
 .m-nav-btn svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; padding: 3px 14px; box-sizing: content-box; border-radius: 14px; transition: background .15s; }
 .m-nav-btn.active { color: var(--accent2); }
 .m-nav-btn.active svg { background: var(--sel); }
 body.mobile .modes { display: none; }
-body.mobile:not([data-view=develop]) main { height: calc(100dvh - 50px - env(safe-area-inset-top) - 58px - env(safe-area-inset-bottom)); }
+body.mobile:not([data-view=develop]):not([data-view=viewer]) main { height: calc(100dvh - 50px - env(safe-area-inset-top) - 58px - env(safe-area-inset-bottom)); }
 body.mobile:not([data-view=develop]) .grid-wrap { padding-bottom: 2px; }
 body.mobile:not([data-view=develop]) .sel-bar { bottom: calc(66px + env(safe-area-inset-bottom)); }
-body.mobile:not([data-view=develop]) .toast { bottom: calc(76px + env(safe-area-inset-bottom)); }
+body.mobile:not([data-view=develop]):not([data-view=viewer]) .toast { bottom: calc(76px + env(safe-area-inset-bottom)); }
 body.mobile #albums { display: none !important; }
 /* justified rows: every cell grows in proportion to its aspect ratio, so all
    cells of a row end up the same height and nothing is cropped */
@@ -696,3 +699,58 @@ body:not(.mobile) .file-name { flex: 0 1 auto; min-width: 0; }
 .pi-sub { color: #a9afba; font-size: 11.5px; white-space: pre-line; overflow-wrap: anywhere; }
 body.mobile .stage-info-btn { right: 10px; top: 10px; width: 36px; height: 36px; }
 body.mobile .photo-info { right: 10px; top: 54px; width: auto; left: 10px; max-width: none; font-size: 12px; padding: 8px 10px; }
+
+/* ---- viewer: look at a photo first, "Bearbeiten" opens the editor */
+#viewer { flex: 1; min-width: 0; display: flex; }
+#viewer.hidden { display: none; }
+.v-stage { position: relative; flex: 1; overflow: hidden; background: #000; touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; }
+.v-stage.zoomed { cursor: move; }
+.v-img { position: absolute; left: 50%; top: 50%; max-width: none; transform-origin: 50% 50%; will-change: transform; -webkit-user-drag: none; }
+.v-img.loading { opacity: .001; }
+.v-nav { position: absolute; top: 50%; transform: translateY(-50%); z-index: 5; width: 44px; height: 64px; padding: 0; border: 0; border-radius: 10px; background: rgba(0,0,0,.35); color: #eee; display: flex; align-items: center; justify-content: center; opacity: 0; transition: opacity .15s; }
+.v-nav svg { width: 28px; height: 28px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.v-nav.prev { left: 12px; } .v-nav.next { right: 12px; }
+.v-stage:hover .v-nav:not(:disabled) { opacity: .85; }
+.v-nav:disabled { display: none; }
+body.mobile .v-nav { display: none; }
+.v-badge { position: absolute; left: 12px; top: 12px; z-index: 5; padding: 4px 10px; border-radius: 12px; background: rgba(0,0,0,.6); color: #ddd; font-size: 12px; pointer-events: none; }
+#v-info { top: 12px; }
+body.mobile #v-info { top: 10px; }
+#btn-view-edit { display: inline-flex; align-items: center; gap: 6px; }
+#btn-view-edit svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
+body.mobile #btn-view-edit { padding: 7px 14px; border-radius: 18px; margin-left: 4px; }
+body.mobile #view-tools { justify-content: flex-end; gap: 2px; }
+body.mobile #view-tools .file-name { display: none; }
+#view-tools #v-btn-exif { font-size: 12px; letter-spacing: .5px; }
+body.mobile #view-tools #v-btn-exif { background: transparent; border: none; padding: 0 8px; height: 40px; }
+#v-btn-info.active, #btn-panels.active { color: var(--accent2); }
+body.mobile #view-tools .icon-btn { width: 40px; height: 40px; padding: 0; background: transparent; border: none; display: inline-flex; align-items: center; justify-content: center; }
+body.mobile #view-tools .icon-btn svg { width: 22px; height: 22px; }
+body:not(.mobile) #m-back { width: 32px; height: 32px; padding: 0; display: inline-flex; align-items: center; justify-content: center; background: transparent; border: none; margin-right: -6px; }
+body:not(.mobile) #m-back svg { width: 20px; height: 20px; }
+.photo-info .pi-more { pointer-events: auto; margin-top: 10px; width: 100%; font-size: 12px; }
+
+/* ---- editor: side panels / editing bar can be hidden (Tab, or the chevron on the phone) */
+#develop.panels-off > .side { display: none !important; }
+body.mobile #develop.panels-off #m-bar { display: none; }
+.stage-panels-btn { position: absolute; right: 10px; bottom: 10px; z-index: 7; width: 36px; height: 36px; padding: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: rgba(0,0,0,.45); border: 1px solid rgba(255,255,255,.12); color: #ddd; }
+.stage-panels-btn svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform .2s; }
+.stage-panels-btn.off svg { transform: rotate(180deg); }
+body:not(.mobile) .stage-panels-btn { display: none; }
+
+/* ---- EXIF: panel in the editor and the detail dialog */
+.exif-kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 10px; font-size: 12px; margin: 0 0 8px; }
+.exif-kv dt { color: var(--muted); }
+.exif-kv dd { margin: 0; overflow-wrap: anywhere; }
+.modal-box:has(.exif-modal) { width: min(760px, 94vw); max-width: 94vw; }
+.exif-modal h3 { margin: 0 0 4px; }
+.exif-modal .exif-search { width: 100%; margin: 8px 0 10px; }
+.exif-modal details { border-top: 1px solid var(--line); padding: 6px 0; }
+.exif-modal summary { cursor: pointer; font-weight: 600; font-size: 13px; }
+.exif-modal summary .muted { font-weight: 400; margin-left: 6px; }
+.exif-modal table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 4px; }
+.exif-modal td { padding: 2px 6px; vertical-align: top; border-bottom: 1px solid rgba(255,255,255,.04); }
+.exif-modal td:first-child { color: var(--muted); width: 38%; overflow-wrap: anywhere; }
+.exif-modal td:last-child { overflow-wrap: anywhere; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }
+.exif-modal tr.hide, .exif-modal details.hide { display: none; }
+body.mobile .exif-modal td:first-child { width: 42%; }

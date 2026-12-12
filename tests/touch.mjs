@@ -10,7 +10,8 @@ const cdp = await ctx.newCDPSession(page);
 const touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], i) => ({ x, y, id: i })) });
 const ready = () => page.waitForFunction(() => window.__darkroom.px && document.querySelector('#stage-msg').classList.contains('hidden'), null, { timeout: 90000 });
 await page.goto((process.env.APP || 'http://localhost:8080') + '/'); await page.waitForSelector('.cell img');
-await page.locator('.cell').first().click(); await ready();
+await page.locator('.cell').first().click(); await page.click('#btn-view-edit'); // library -> viewer -> editor
+await ready();
 const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process.exitCode = 1; };
 ok(!await page.evaluate(() => document.body.classList.contains('mobile')), 'desktop layout');
 const r = await page.locator('#stage').boundingBox();

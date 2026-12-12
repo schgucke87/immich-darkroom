@@ -886,6 +886,53 @@ async def delete_version(asset_id: str, edit_id: str):
         return {"ok": True, "editId": new_meta["editId"], "versions": [{**x, "name": _vname(x)} for x in rest], "warnings": warnings}
 
 
+_EXIF_SKIP_GROUPS = {"ExifTool", "System"}  # tool version, paths and permissions inside the container
+
+
+def _exiftool_dump(path: Path) -> dict | None:
+    """Every tag exiftool can read, grouped (IFD0, ExifIFD, Canon, XMP-…, GPS …).
+    None when exiftool is not installed."""
+    if not shutil.which("exiftool"):
+        return None
+    r = subprocess.run(["exiftool", "-j", "-G1", "-a", "-q", "-q", "-m", "-c", "%.6f", "--", str(path)],
+                       capture_output=True, timeout=90)
+    if not r.stdout.strip():
+        raise RuntimeError((r.stderr.decode(errors="replace") or "exiftool lieferte nichts")[:200])
+    items = json.loads(r.stdout)[0]
+    groups: dict[str, dict[str, str]] = {}
+    for k, v in items.items():
+        if k == "SourceFile":
+            continue
+        g, _, t = k.partition(":") if ":" in k else ("Sonstige", "", k)
+        if g in _EXIF_SKIP_GROUPS:
+            continue
+        v = json.dumps(v, ensure_ascii=False) if isinstance(v, (list, dict)) else str(v)
+        groups.setdefault(g, {})[t] = v if len(v) <= 400 else v[:400] + " …"
+    return groups
+
+
+@app.get("/api/exif/{asset_id}")
+async def exif_details(asset_id: str, full: int = 0):
+    """Metadata of one photo for the viewer and the EXIF dialog: Immich's EXIF
+    summary, whether it is a Darkroom edit, and (full=1) every tag of the file."""
+    a = await immich.asset(asset_id)
+    meta = await immich.get_metadata(asset_id, META_KEY) or {}
+    dr = None
+    if meta.get("sourceId"):
+        dr = {"edit": True, "sourceId": meta["sourceId"], "version": meta.get("version"), "savedAt": meta.get("savedAt")}
+    elif _versions(meta):
+        dr = {"versions": len(await _live_versions(meta))}
+    out = {"asset": _slim(a), "exif": a.get("exifInfo") or {}, "darkroom": dr}
+    if full:
+        try:
+            await original_bytes(a)  # kept on disk, also used when the photo is edited
+            out["tags"] = await run_in_threadpool(_exiftool_dump, _orig_path(a))
+        except Exception as e:  # the summary is still useful
+            log.warning("exif %s: %s", asset_id, e)
+            out["tagsError"] = str(getattr(e, "detail", e))[:200]
+    return out
+
+
 @app.get("/api/asset/{asset_id}")
 async def asset_info(asset_id: str):
     a = await immich.asset(asset_id)

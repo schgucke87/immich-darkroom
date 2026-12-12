@@ -24,6 +24,7 @@ const ids = await page.$$eval('.cell', (cs) => cs.map((c) => c.dataset.id));
 
 // 1. edit photo 1, go to photo 2 without saving -> draft, nothing saved
 await page.locator('.cell').first().click();
+await page.click('#btn-view-edit'); // library -> viewer -> editor
 await ready();
 await page.locator('#presets li', { hasText: 'Kräftig' }).click();
 await page.waitForTimeout(300);
@@ -41,6 +42,7 @@ await S(() => { const s = JSON.parse(localStorage.getItem('darkroom-settings') |
 await page.reload();
 await page.waitForSelector('.cell img');
 await page.locator('.cell').nth(1).click();
+await page.click('#btn-view-edit'); // library -> viewer -> editor
 await ready();
 await page.locator('#presets li', { hasText: 'Schwarzweiß' }).click();
 await page.waitForTimeout(300);

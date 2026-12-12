@@ -25,6 +25,7 @@ ok(await S(() => document.body.classList.contains('mobile')), 'mobile class set'
 await shot('1-library');
 const proxyReq = page.waitForRequest((r) => r.url().includes('/api/proxy/'));
 await page.locator('.cell[title$=".CR2"]').first().click();
+await page.click('#btn-view-edit'); // library -> viewer -> editor
 ok((await proxyReq).url().includes('size=1280'), 'proxy requested at 1280');
 await page.waitForFunction(() => window.__darkroom.px && window.__darkroom.recipe, null, { timeout: 60000 });
 await page.waitForTimeout(800);

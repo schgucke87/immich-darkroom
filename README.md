@@ -52,6 +52,24 @@ Sie greift über die Immich-API auf deine Bibliothek zu. Das **Original bleibt i
   vorgeladen. Am Rechner lädt der Browser die Vorschau komplett vor, am Handy bereitet nur der
   Server sie vor (spart mobile Daten). Einstellbar unter ⚙ Einstellungen.
 
+## Ansehen, dann bearbeiten
+
+- **Ansicht:** Ein Foto in der Bibliothek öffnet sich erst zum Ansehen – groß, ohne Regler, wie in
+  Immich. Mausrad, Doppelklick oder Doppeltippen/Zweifinger-Zoom vergrößern (dafür wird die volle
+  Auflösung nachgeladen), `←`/`→` oder Wischen blättern, `1`–`5`/`P`/`X` bewerten. Gespeicherte
+  Bearbeitungen sind markiert.
+- **✎ Bearbeiten** (oder `E`) öffnet den Editor. Wer ein Foto einen Moment ansieht, bekommt es im
+  Hintergrund schon fürs Bearbeiten vorbereitet. „‹“ führt vom Editor zurück in die Ansicht (mit
+  dem gespeicherten Ergebnis), von dort in die Bibliothek – das Foto bleibt dort markiert.
+- Wer lieber direkt bearbeitet: ⚙ Einstellungen → Bibliothek → „Foto öffnen in: Editor“.
+- **Foto-Infos** (ⓘ oder `I`) gibt es in der Ansicht und im Editor; **EXIF** (oder `Umschalt+I`)
+  zeigt alle Metadaten der Originaldatei (über exiftool, nach Gruppen wie IFD0, ExifIFD,
+  Herstellerdaten, XMP, GPS), mit Suche. Im Editor stehen die wichtigsten Daten links unter
+  „Metadaten (EXIF)“.
+- **Leisten ausblenden:** Im Editor blendet `Tab` (oder das Symbol oben) die Seitenleisten aus, das
+  Foto bekommt die ganze Fläche. Auf dem Handy klappt der Pfeil unten rechts im Bild die ganze
+  Bearbeitungsleiste weg und wieder ein.
+
 ## Zeitachse und Rückblick
 
 - **Ansicht** (⚙ Einstellungen → Bibliothek):
@@ -396,6 +414,10 @@ zum Schließen des Browsers (höchstens 12 Stunden). „Abmelden“ steht oben r
 | `Strg+Umschalt+C / V` | Einstellungen kopieren / einfügen |
 | `G` | Bibliothek |
 | `I` | Foto-Infos ein/aus (Aufnahmedatum, Kamera, Objektiv, Belichtung, Größe, Ort, Version) |
+| `Umschalt+I` | Alle EXIF-Daten |
+| `E` / `Enter` | Ansicht → Bearbeiten |
+| `Tab` | Editor: Seitenleisten aus-/einblenden |
+| `Esc` | Ansicht → Bibliothek |
 
 Regler: **Doppelklick** setzt zurück, auf den Zahlenwert klicken für eine exakte Eingabe.
 
@@ -482,7 +504,7 @@ Alben, `tests/flags.mjs` für Bewertungen und Clipping, `tests/optics.mjs` für 
 Export, `tests/merge.mjs` für HDR/Panorama (Testmaterial aus `tests/make_merge_set.py`) und
 `tests/denoise.mjs` fürs KI-Entrauschen – dafür reicht jedes ONNX-Modell mit Eingang N×3×256×256
 in `DENOISE_MODEL`; `tests/denoise_fallback.py` prüft den Wechsel auf den Prozessor bei einem
-GPU-Fehler – und `tests/timeline.mjs` für Zeitachse, Rückblick, Alben und Handy-Navigation, `tests/quick.mjs` fürs Bearbeiten mit der Immich-Vorschau, `tests/dupsave.mjs` für Zurückspringen beim Hintergrund-Speichern, Verwerfen und Versionen löschen, `tests/lensblur.mjs` für die Objektivunschärfe, die mit jedem ONNX-Modell
+GPU-Fehler – und `tests/timeline.mjs` für Zeitachse, Rückblick, Alben und Handy-Navigation, `tests/quick.mjs` fürs Bearbeiten mit der Immich-Vorschau, `tests/viewer.mjs` für Ansicht, Leisten ausblenden und EXIF, `tests/dupsave.mjs` für Zurückspringen beim Hintergrund-Speichern, Verwerfen und Versionen löschen, `tests/lensblur.mjs` für die Objektivunschärfe, die mit jedem ONNX-Modell
 N×3×H×W → N×H×W in `DEPTH_MODEL` läuft und Vorschau und Server-Ergebnis vergleicht).
 
 ## Grenzen / Ideen für später

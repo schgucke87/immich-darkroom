@@ -98,7 +98,9 @@ let local = null; // masks + spot removal (local.js)
 function route() {
   const m = location.hash.match(/^#\/edit\/([0-9a-f-]+)/i);
   const t = location.hash.match(/^#\/tools(?:\/([\w-]+))?/);
+  const vw = location.hash.match(/^#\/view\/([0-9a-f-]+)/i);
   if (m) { if (S.id !== m[1] || S.reload === m[1]) openAsset(m[1]); showView('develop'); }
+  else if (vw) { showView('viewer'); openViewer(vw[1]); }
   else if (t) { showView('tools'); tools.open(t[1]); }
   else if (/^#\/albums/.test(location.hash)) showView('albums');
   else showView('library');
@@ -113,9 +115,14 @@ function showView(v) {
   $('#develop').classList.toggle('hidden', v !== 'develop');
   $('#tools').classList.toggle('hidden', v !== 'tools');
   $('#albums-view').classList.toggle('hidden', v !== 'albums');
+  $('#viewer').classList.toggle('hidden', v !== 'viewer');
+  $('#view-tools').classList.toggle('hidden', v !== 'viewer');
+  $('#m-back').title = v === 'develop' ? 'Zurück zur Ansicht' : 'Zur Bibliothek';
+  if (v === 'viewer') requestAnimationFrame(vLayout);
+  if (v === 'library' && S.vid) revealCell(S.vid);
   if (v === 'albums') renderAlbumsView();
   $('#dev-tools').classList.toggle('hidden', v !== 'develop');
-  $$('.mode-btn, .m-nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
+  $$('.mode-btn, .m-nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === (v === 'viewer' ? 'library' : v)));
   if (v === 'develop') requestAnimationFrame(() => { layout(); draw(); });
   if (v === 'library' && (!S.lib.items.length || S.lib.stale)) { S.lib.stale = false; loadGrid(true); }
   else if (v === 'library') refreshDraftCount();
@@ -127,6 +134,7 @@ $$('.mode-btn, .m-nav-btn').forEach((b) => b.addEventListener('click', () => {
     location.hash = '#/';
   } else if (b.dataset.view === 'albums') location.hash = '#/albums';
   else if (b.dataset.view === 'tools') location.hash = '#/tools';
+  else if (S.view === 'viewer' && S.vid) editFromViewer();
   else if (S.id) location.hash = `#/edit/${S.id}`;
   else toast('Wähle zuerst ein Foto in der Bibliothek.');
 }));
@@ -264,6 +272,7 @@ function dayLabel(key) {
 }
 const monthLabel = (key) => (key === 'unknown' ? 'Ohne Datum' : dayDate(key).toLocaleDateString('de-DE', { month: 'long', year: 'numeric', timeZone: 'UTC' }));
 function appendItems(items) {
+  if (S.revealId) requestAnimationFrame(() => revealNow());
   const g = $('#grid');
   if (g.classList.contains('justified')) { items.forEach((a) => g.append(tlCell(a))); return; }
   if (!g.classList.contains('timeline')) { items.forEach((a) => g.append(cell(a))); return; }
@@ -355,7 +364,7 @@ async function renderMemories() {
 }
 
 function cell(a) {
-  const c = h('div', { class: 'cell' + (a.id === S.id ? ' selected' : '') + (S.sel.has(a.id) ? ' picked' : ''), title: a.name, 'data-id': a.id },
+  const c = h('div', { class: 'cell' + (a.id === (S.vid || S.id) ? ' selected' : '') + (S.sel.has(a.id) ? ' picked' : ''), title: a.name, 'data-id': a.id },
     h('span', { class: 'pick', 'aria-hidden': 'true' }),
     h('img', { src: `/api/thumb/${a.id}`, loading: 'lazy', alt: '' }),
     h('div', { class: 'tags' }, a.raw ? h('span', { class: 'tag raw' }, 'RAW') : null, a.stack ? h('span', { class: 'tag' }, `▤ ${a.stack}`) : null,
@@ -368,7 +377,8 @@ function cell(a) {
   c.addEventListener('mouseleave', () => { if (S.hoverId === a.id) S.hoverId = null; });
   c.addEventListener('click', (e) => {
     if (S.selecting || e.ctrlKey || e.metaKey || e.shiftKey) { pickCell(a.id, e.shiftKey); return; }
-    S.navDir = 1; S.openedVia = null; location.hash = `#/edit/${a.id}`;
+    if (settings.openIn === 'editor') { S.navDir = 1; S.openedVia = null; location.hash = `#/edit/${a.id}`; }
+    else location.hash = `#/view/${a.id}`;
   });
   // long press (touch) or right click starts selecting, like Lightroom mobile
   c.addEventListener('contextmenu', (e) => { e.preventDefault(); if (!S.sel.has(a.id)) pickCell(a.id, false); });
@@ -400,6 +410,7 @@ async function setFlags(ids, patch) {
   const set = new Set(ids);
   for (const a of S.lib.items) if (set.has(a.id)) { Object.assign(a, patch); refreshCell(a); }
   if (S.info && set.has(S.id)) { Object.assign(S.info.asset, patch); renderRating(); }
+  if (S.vAsset && set.has(S.vid)) { Object.assign(S.vAsset, patch); renderViewerBar(); }
   toast(ids.length > 1 ? `${flagLabel(patch)} · ${ids.length} Fotos` : flagLabel(patch), { ms: 1200 });
 }
 /** keys shared by library and develop: 0-5 stars, P favourite, X reject, U clear */
@@ -1167,6 +1178,281 @@ function renderVersions() {
   updateSaveInfo();
 }
 
+// ====================================================================== viewer
+// Library -> look at the photo (Immich's preview, zoom loads the full size) ->
+// "Bearbeiten" opens the editor. Arrow keys / swipe go through the list.
+const vImg = $('#v-img'), vPeek = $('#v-peek'), vStage = $('#v-stage');
+const V = { z: 1, x: 0, y: 0, base: [0, 0], nat: [0, 0], ptrs: new Map(), g: null, lastTap: null };
+function vItems() { return S.lib.items; }
+function vNeighbourItem(dir) {
+  const items = vItems();
+  const i = items.findIndex((a) => a.id === S.vid);
+  return i >= 0 ? items[i + dir] || null : null;
+}
+function openViewer(id) {
+  const same = S.vid === id;
+  S.vid = id;
+  const it = vItems().find((a) => a.id === id);
+  if (!same) {
+    S.vAsset = it ? { ...it } : null;
+    S.vInfo = null;
+    vReset();
+    vImg.dataset.full = '';
+    if (vImg.dataset.id !== id) {
+      vImg.classList.add('loading');
+      vImg.dataset.id = id;
+      vImg.src = peekSrc(id);
+    }
+    $('#v-msg').classList.add('hidden');
+  }
+  renderViewerBar(); renderViewerInfo();
+  api(`/api/exif/${id}`).then((r) => {
+    if (S.vid !== id) return;
+    S.vInfo = r; S.vAsset = { ...(S.vAsset || {}), ...r.asset };
+    renderViewerBar(); renderViewerInfo();
+  }).catch(() => {});
+  // neighbours: previews ready for swiping
+  for (const d of [1, -1]) {
+    const n = vNeighbourItem(d);
+    if (n && !peekCache.has(n.id)) { const im = new Image(); im.src = peekSrc(n.id); peekCache.set(n.id, im); }
+  }
+  while (peekCache.size > 8) peekCache.delete(peekCache.keys().next().value);
+  // looked at for a moment: get it ready for editing in the background
+  clearTimeout(S.vPre);
+  S.vPre = setTimeout(() => {
+    if (S.vid !== id || S.view !== 'viewer' || settings.prefetch === 'off') return;
+    const q = settings.source === 'immich' ? 'full=1' : `size=${previewSize()}`;
+    authFetch(`/api/prefetch/${id}?${q}`, { method: 'POST' }).catch(() => {});
+  }, 1500);
+}
+vImg.addEventListener('load', () => {
+  vImg.classList.remove('loading');
+  if (vImg.dataset.full) return; // the full size has the same shape
+  V.nat = [vImg.naturalWidth, vImg.naturalHeight];
+  vLayout();
+});
+vImg.addEventListener('error', () => {
+  if (vImg.dataset.full) return;
+  vImg.classList.remove('loading');
+  const m = $('#v-msg'); m.textContent = 'Vorschau nicht verfügbar.'; m.classList.remove('hidden');
+});
+function renderViewerBar() {
+  const a = S.vAsset;
+  $('#v-name').textContent = a?.name || '';
+  const el = $('#v-rating');
+  el.replaceChildren();
+  const i = vItems().findIndex((x) => x.id === S.vid);
+  $('#v-prev').disabled = i <= 0;
+  $('#v-next').disabled = i < 0 || i >= vItems().length - 1;
+  const dr = S.vInfo?.darkroom;
+  const badge = $('#v-badge');
+  badge.textContent = dr?.edit ? `✎ Bearbeitung${dr.version ? ` · Version ${dr.version}` : ''}` : dr?.versions ? `${dr.versions} ${dr.versions === 1 ? 'Version' : 'Versionen'} gespeichert` : '';
+  badge.classList.toggle('hidden', !badge.textContent || !!settings.photoInfo);
+  if (!a) return;
+  $('#v-rate').classList.toggle('active', a.rating > 0 || !!a.favorite);
+  for (let n = 1; n <= 5; n++) {
+    el.append(h('button', { class: 'star' + (a.rating >= n ? ' on' : ''), title: `${n} ${n === 1 ? 'Stern' : 'Sterne'} (${n})`,
+      onclick: () => setFlags([S.vid], { rating: a.rating === n ? null : n }) }, '★'));
+  }
+  el.append(
+    h('button', { class: 'flag fav' + (a.favorite ? ' on' : ''), title: 'Favorit (P)', onclick: () => setFlags([S.vid], { favorite: !a.favorite }) }, '♥'),
+    h('button', { class: 'flag rej' + (a.rating === -1 ? ' on' : ''), title: 'Ablehnen (X)', onclick: () => setFlags([S.vid], { rating: a.rating === -1 ? null : -1 }) }, '✕'));
+}
+function renderViewerInfo() {
+  const box = $('#v-info');
+  const on = !!settings.photoInfo && !!S.vAsset;
+  box.classList.toggle('hidden', !on);
+  $('#v-badge').classList.toggle('hidden', !$('#v-badge').textContent || !!settings.photoInfo);
+  if (!on) return;
+  const dr = S.vInfo?.darkroom;
+  const edit = dr?.edit ? [`Bearbeitung${dr.version ? ` (Version ${dr.version})` : ''}`, dr.savedAt ? `gespeichert ${fmtWhen(dr.savedAt)}` : '']
+    : dr?.versions ? [`${dr.versions} ${dr.versions === 1 ? 'Version' : 'Versionen'} gespeichert`, ''] : null;
+  box.replaceChildren(...infoContent(S.vAsset, S.vInfo?.exif || {}, edit, S.vid));
+}
+function editFromViewer() {
+  if (!S.vid) return;
+  S.navDir = 1; S.openedVia = null; S.fromViewer = S.vid;
+  location.hash = `#/edit/${S.vid}`;
+}
+function vGo(dir) {
+  const n = vNeighbourItem(dir);
+  if (!n) { toast(dir > 0 ? 'Letztes Foto der Liste.' : 'Erstes Foto der Liste.', { ms: 1500 }); return false; }
+  location.replace(`#/view/${n.id}`); // "back" leads to the library, not through every photo
+  return true;
+}
+/** back to the library: show the photo that was looked at (also once the list is reloaded) */
+function revealCell(id) {
+  S.revealId = id;
+  requestAnimationFrame(() => revealNow());
+}
+function revealNow() {
+  const id = S.revealId;
+  if (!id || S.view !== 'library') return;
+  const c = $(`#grid .cell[data-id="${id}"]`);
+  if (!c) return;
+  S.revealId = null;
+  $$('#grid .cell.selected').forEach((x) => x.classList.remove('selected'));
+  c.classList.add('selected');
+  c.scrollIntoView({ block: 'nearest' });
+}
+// --- zoom and pan (CSS transform of the preview; the full size is loaded when zooming in)
+function vReset() { V.z = 1; V.x = 0; V.y = 0; vApply(); }
+function vLayout() {
+  if (S.view !== 'viewer' || !V.nat[0]) return;
+  const sw = vStage.clientWidth, sh = vStage.clientHeight;
+  const f = Math.min(sw / V.nat[0], sh / V.nat[1]);
+  V.base = [V.nat[0] * f, V.nat[1] * f];
+  vImg.style.width = `${V.base[0]}px`; vImg.style.height = `${V.base[1]}px`;
+  vApply();
+}
+function vMaxZ() {
+  const W = S.vAsset?.w || V.nat[0];
+  return Math.max(4, (W / (window.devicePixelRatio || 1)) / (V.base[0] || 1) * 2);
+}
+function vClamp() {
+  const sw = vStage.clientWidth, sh = vStage.clientHeight;
+  const mx = Math.max(0, (V.base[0] * V.z - sw) / 2), my = Math.max(0, (V.base[1] * V.z - sh) / 2);
+  V.x = Math.max(-mx, Math.min(mx, V.x)); V.y = Math.max(-my, Math.min(my, V.y));
+}
+function vApply(anim) {
+  vClamp();
+  vImg.style.transition = anim ? 'transform .22s ease-out' : 'none';
+  vImg.style.transform = `translate(-50%,-50%) translate(${V.x}px,${V.y}px) scale(${V.z})`;
+  vStage.classList.toggle('zoomed', V.z > 1.01);
+  // sharper than the preview is needed: load the full size once
+  if (V.z > 1.01 && !vImg.dataset.full && S.vid && V.base[0] * V.z * (window.devicePixelRatio || 1) > V.nat[0] * 1.15) {
+    const id = S.vid;
+    vImg.dataset.full = 'loading';
+    const im = new Image();
+    im.onload = () => { if (S.vid === id && vImg.dataset.id === id) { vImg.dataset.full = '1'; vImg.src = im.src; } };
+    im.onerror = () => { if (S.vid === id) vImg.dataset.full = 'none'; };
+    im.src = `/api/thumb/${id}?size=fullsize`;
+  }
+}
+function vZoomAt(nz, cx, cy, anim) {
+  const r = vStage.getBoundingClientRect();
+  const px = cx - r.left - r.width / 2, py = cy - r.top - r.height / 2;
+  nz = Math.max(1, Math.min(vMaxZ(), nz));
+  V.x = px - (px - V.x) * (nz / V.z); V.y = py - (py - V.y) * (nz / V.z);
+  V.z = nz;
+  vApply(anim);
+}
+function vToggleZoom(cx, cy) {
+  if (V.z > 1.01) { V.z = 1; V.x = 0; V.y = 0; vApply(true); return; }
+  const r = vStage.getBoundingClientRect();
+  const W = S.vAsset?.w || V.nat[0];
+  const one = Math.max(2, W / (window.devicePixelRatio || 1) / (V.base[0] || 1));
+  vZoomAt(Math.min(one, vMaxZ()), cx ?? r.left + r.width / 2, cy ?? r.top + r.height / 2, true);
+}
+vStage.addEventListener('wheel', (e) => { e.preventDefault(); vZoomAt(V.z * Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY); }, { passive: false });
+vStage.addEventListener('dblclick', (e) => { if (e.target.closest('button')) return; if (performance.now() - (V.touchT || 0) > 800) vToggleZoom(e.clientX, e.clientY); });
+vStage.addEventListener('pointerdown', (e) => {
+  if (e.target.closest('button, a') || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  if (e.pointerType !== 'mouse') V.touchT = performance.now();
+  V.ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  try { vStage.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+  if (V.ptrs.size === 2) {
+    const [a, b] = [...V.ptrs.values()];
+    V.g = { type: 'pinch', d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, z0: V.z };
+  } else V.g = { type: 'one', x: e.clientX, y: e.clientY, vx: V.x, vy: V.y, moved: false, t: performance.now() };
+});
+vStage.addEventListener('pointermove', (e) => {
+  if (!V.ptrs.has(e.pointerId) || !V.g) return;
+  V.ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (V.g.type === 'pinch' && V.ptrs.size >= 2) {
+    const [a, b] = [...V.ptrs.values()];
+    vZoomAt(V.g.z0 * Math.hypot(a.x - b.x, a.y - b.y) / V.g.d0, (a.x + b.x) / 2, (a.y + b.y) / 2);
+    return;
+  }
+  if (V.g.type !== 'one') return;
+  const dx = e.clientX - V.g.x, dy = e.clientY - V.g.y;
+  if (!V.g.moved && Math.hypot(dx, dy) > 6) V.g.moved = true;
+  if (!V.g.moved) return;
+  if (V.z > 1.01) { V.x = V.g.vx + dx; V.y = V.g.vy + dy; vApply(); return; }
+  if (e.pointerType !== 'mouse' || Math.abs(dx) > Math.abs(dy)) vSwipeMove(dx);
+});
+function vPointerEnd(e) {
+  if (!V.ptrs.has(e.pointerId)) return;
+  V.ptrs.delete(e.pointerId);
+  const g = V.g;
+  if (V.ptrs.size === 1 && g?.type === 'pinch') { const [p] = [...V.ptrs.values()]; V.g = { type: 'one', x: p.x, y: p.y, vx: V.x, vy: V.y, moved: true, t: performance.now() }; return; }
+  if (V.ptrs.size) return;
+  V.g = null;
+  if (!g || g.type !== 'one') return;
+  const dx = e.clientX - g.x;
+  if (g.moved && V.z <= 1.01) {
+    const fast = Math.abs(dx) / Math.max(1, performance.now() - g.t) > 0.5 && Math.abs(dx) > 30;
+    if ((Math.abs(dx) > vStage.clientWidth * 0.22 || fast) && vNeighbourItem(dx < 0 ? 1 : -1)) vSwipeCommit(dx < 0 ? 1 : -1);
+    else vSwipeCancel();
+  } else if (!g.moved && e.pointerType !== 'mouse') { // double tap: zoom
+    const now = performance.now();
+    if (V.lastTap && now - V.lastTap.t < 320 && Math.hypot(e.clientX - V.lastTap.x, e.clientY - V.lastTap.y) < 40) { V.lastTap = null; vToggleZoom(e.clientX, e.clientY); }
+    else V.lastTap = { t: now, x: e.clientX, y: e.clientY };
+  }
+}
+vStage.addEventListener('pointerup', vPointerEnd);
+vStage.addEventListener('pointercancel', vPointerEnd);
+const vShift = (el, x, anim) => {
+  el.style.transition = anim ? `transform ${anim}ms cubic-bezier(.2,.7,.3,1)` : 'none';
+  el.style.transform = `translate(-50%,-50%) translate(${x}px,0)`;
+};
+function vSwipeMove(dx) {
+  const dir = dx < 0 ? 1 : -1;
+  const n = vNeighbourItem(dir);
+  if (!n) dx *= 0.3;
+  vShift(vImg, dx);
+  if (n) {
+    if (vPeek.dataset.id !== n.id) { vPeek.src = peekSrc(n.id); vPeek.dataset.id = n.id; }
+    const f = (im) => { const sw = vStage.clientWidth, sh = vStage.clientHeight, w = im.naturalWidth || 1, hh = im.naturalHeight || 1, k = Math.min(sw / w, sh / hh); vPeek.style.width = `${w * k}px`; vPeek.style.height = `${hh * k}px`; };
+    if (vPeek.complete) f(vPeek); else vPeek.onload = () => f(vPeek);
+    vPeek.classList.remove('hidden');
+    vShift(vPeek, dx + dir * (vStage.clientWidth + SWIPE_GAP));
+  } else vPeek.classList.add('hidden');
+}
+function vSwipeCancel() {
+  vShift(vImg, 0, 200);
+  if (!vPeek.classList.contains('hidden')) {
+    const dir = parseFloat(vPeek.style.transform.split('translate(')[2]) > 0 ? 1 : -1;
+    vShift(vPeek, dir * (vStage.clientWidth + SWIPE_GAP), 200);
+    setTimeout(() => vPeek.classList.add('hidden'), 210);
+  }
+}
+function vSwipeCommit(dir) {
+  const w = vStage.clientWidth + SWIPE_GAP;
+  vShift(vImg, -dir * w, 220);
+  vShift(vPeek, 0, 220);
+  setTimeout(() => {
+    // the neighbour's preview becomes the photo; no flash
+    const n = vNeighbourItem(dir);
+    if (!n) { vSwipeCancel(); return; }
+    vImg.dataset.id = n.id; vImg.dataset.full = '';
+    V.nat = [vPeek.naturalWidth || V.nat[0], vPeek.naturalHeight || V.nat[1]];
+    vImg.src = vPeek.src;
+    vPeek.classList.add('hidden');
+    V.z = 1; V.x = 0; V.y = 0;
+    vLayout();
+    vGo(dir);
+  }, 230);
+}
+$('#v-prev').addEventListener('click', () => vGo(-1));
+$('#v-next').addEventListener('click', () => vGo(1));
+$('#btn-view-edit').addEventListener('click', editFromViewer);
+$('#v-btn-info').addEventListener('click', () => togglePhotoInfo());
+$('#v-btn-exif').addEventListener('click', () => showExif(S.vid));
+$('#v-rate').addEventListener('click', () => { if (S.vid) rateMenu([S.vid]); });
+new ResizeObserver(() => vLayout()).observe(vStage);
+
+// ====================================================================== editor: hide the side panels / the editing bar
+function togglePanels(off = !S.panelsOff) {
+  S.panelsOff = off;
+  $('#develop').classList.toggle('panels-off', off);
+  for (const b of [$('#btn-panels'), $('#m-panels')]) { b.classList.toggle('active', off); b.classList.toggle('off', off); b.setAttribute('aria-pressed', String(off)); }
+  $('#m-panels').title = off ? 'Bearbeitungsleiste einblenden' : 'Bearbeitungsleiste ausblenden';
+  requestAnimationFrame(() => { layout(); draw(); });
+}
+$('#btn-panels').addEventListener('click', () => togglePanels());
+$('#m-panels').addEventListener('click', () => togglePanels());
+
 /** delete a saved version (its file goes to Immich's trash) */
 async function deleteVersion(v) {
   const id = S.id;
@@ -1213,14 +1499,8 @@ function togglePhotoInfo(on = !settings.photoInfo) {
   storeSettings();
   renderPhotoInfo();
 }
-function renderPhotoInfo() {
-  const box = $('#photo-info'), btn = $('#btn-info');
-  const on = !!settings.photoInfo && !!S.info;
-  btn.classList.toggle('active', !!settings.photoInfo);
-  btn.setAttribute('aria-pressed', String(!!settings.photoInfo));
-  box.classList.toggle('hidden', !on);
-  if (!on) return;
-  const a = S.info.asset || {}, ex = S.info.exif || {};
+/** rows of the info overlay: a = slim asset, ex = EXIF, edit = [line, sub] */
+function infoContent(a, ex, edit, exifId) {
   const rows = [];
   const row = (icon, main, sub) => { if (main) rows.push(h('div', { class: 'pi-row' }, h('span', { class: 'pi-ico', 'aria-hidden': 'true' }, icon), h('div', {}, h('div', {}, main), sub ? h('div', { class: 'pi-sub' }, sub) : null))); };
   // when it was taken (local time of the place)
@@ -1230,24 +1510,107 @@ function renderPhotoInfo() {
       d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'UTC' }) + (ex.timeZone ? ` · ${ex.timeZone}` : ''));
   }
   // camera, lens, exposure
-  const make = (ex.make || '').trim(), model = (ex.model || '').trim();
-  const cam = model && make && model.toLowerCase().startsWith(make.split(' ')[0].toLowerCase()) ? model : [make, model].filter(Boolean).join(' ');
-  const expo = [ex.focalLength ? `${Math.round(ex.focalLength * 10) / 10} mm` : '', ex.fNumber ? `f/${ex.fNumber}` : '', fmtShutter(ex.exposureTime), ex.iso ? `ISO ${ex.iso}` : ''].filter(Boolean).join(' · ');
+  const cam = cameraName(ex);
+  const expo = exposureLine(ex);
   if (cam || expo) row('📷', cam || 'Unbekannte Kamera', [ex.lensModel, expo].filter(Boolean).join('\n'));
   // file
-  const W = a.w || ex.exifImageWidth || S.px?.fullW, H = a.h || ex.exifImageHeight || S.px?.fullH;
+  const W = a.w || ex.exifImageWidth, H = a.h || ex.exifImageHeight;
   const ext = (a.name || '').split('.').pop().toUpperCase();
   const size = W && H ? `${W} × ${H} px · ${(W * H / 1e6).toLocaleString('de-DE', { maximumFractionDigits: 1 })} MP` : '';
   row('🖼', size || ext, [a.raw ? `RAW (${ext})` : ext, ex.fileSizeInByte ? fmtMB(ex.fileSizeInByte) : ''].filter(Boolean).join(' · '));
   // place
   const place = [ex.city, ex.state, ex.country].filter(Boolean).filter((x, i, l) => l.indexOf(x) === i).join(', ');
   if (place || ex.latitude != null) row('📍', place || 'Standort gespeichert', ex.latitude != null ? `${(+ex.latitude).toFixed(5)}, ${(+ex.longitude).toFixed(5)}` : '');
-  // what is being edited
-  const v = targetVersion(), n = S.info.versions?.length || 0;
-  row('✎', v ? `${v.name} von ${n}` : n ? `Neue Version (${n} gespeichert)` : 'Noch keine gespeicherte Bearbeitung',
-    v?.savedAt ? `gespeichert ${new Date(v.savedAt).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' })}` : '');
-  box.replaceChildren(h('div', { class: 'pi-name', title: a.name || '' }, a.name || ''), ...rows);
+  if (edit) row('✎', edit[0], edit[1]);
+  return [h('div', { class: 'pi-name', title: a.name || '' }, a.name || ''), ...rows,
+    exifId ? h('button', { class: 'small pi-more', onclick: () => showExif(exifId) }, 'Alle EXIF-Daten …') : null];
 }
+function cameraName(ex) {
+  const make = (ex.make || '').trim(), model = (ex.model || '').trim();
+  return model && make && model.toLowerCase().startsWith(make.split(' ')[0].toLowerCase()) ? model : [make, model].filter(Boolean).join(' ');
+}
+function exposureLine(ex) {
+  return [ex.focalLength ? `${Math.round(ex.focalLength * 10) / 10} mm` : '', ex.fNumber ? `f/${ex.fNumber}` : '', fmtShutter(ex.exposureTime), ex.iso ? `ISO ${ex.iso}` : ''].filter(Boolean).join(' · ');
+}
+const fmtWhen = (t) => new Date(t).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' });
+function renderPhotoInfo() {
+  for (const b of [$('#btn-info'), $('#v-btn-info')]) {
+    b.classList.toggle('active', !!settings.photoInfo);
+    b.setAttribute('aria-pressed', String(!!settings.photoInfo));
+  }
+  renderViewerInfo();
+  renderExifPanel();
+  const box = $('#photo-info');
+  const on = !!settings.photoInfo && !!S.info;
+  box.classList.toggle('hidden', !on);
+  if (!on) return;
+  const v = targetVersion(), n = S.info.versions?.length || 0;
+  const edit = [v ? `${v.name} von ${n}` : n ? `Neue Version (${n} gespeichert)` : 'Noch keine gespeicherte Bearbeitung', v?.savedAt ? `gespeichert ${fmtWhen(v.savedAt)}` : ''];
+  box.replaceChildren(...infoContent(S.info.asset || {}, S.info.exif || {}, edit, S.id));
+}
+/** editor, left: the key EXIF data and a way to all of them */
+function renderExifPanel() {
+  const body = $('#exif-body');
+  if (!body) return;
+  if (!S.info) { body.replaceChildren(); return; }
+  const a = S.info.asset || {}, ex = S.info.exif || {};
+  const kv = [];
+  const add = (k, v) => { if (v) kv.push(h('dt', {}, k), h('dd', {}, v)); };
+  const d = a.date && new Date(a.date);
+  add('Aufnahme', d && !isNaN(d) ? d.toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'medium', timeZone: 'UTC' }) : '');
+  add('Kamera', cameraName(ex));
+  add('Objektiv', ex.lensModel);
+  add('Belichtung', exposureLine(ex));
+  add('Größe', a.w && a.h ? `${a.w} × ${a.h} px` : '');
+  add('Datei', [a.name, ex.fileSizeInByte ? fmtMB(ex.fileSizeInByte) : ''].filter(Boolean).join(' · '));
+  body.replaceChildren(h('dl', { class: 'exif-kv' }, ...kv),
+    h('button', { class: 'small', id: 'btn-exif-all', onclick: () => showExif(S.id) }, 'Alle EXIF-Daten …'));
+}
+
+// ---------------------------------------------------------------- EXIF dialog (every tag, via exiftool)
+const EXIF_LABELS = {
+  make: 'Hersteller', model: 'Modell', lensModel: 'Objektiv', fNumber: 'Blende', focalLength: 'Brennweite',
+  exposureTime: 'Belichtungszeit', iso: 'ISO', dateTimeOriginal: 'Aufnahmezeit', modifyDate: 'Geändert', timeZone: 'Zeitzone',
+  exifImageWidth: 'Breite (px)', exifImageHeight: 'Höhe (px)', orientation: 'Ausrichtung', fileSizeInByte: 'Dateigröße',
+  latitude: 'Breitengrad', longitude: 'Längengrad', city: 'Ort', state: 'Region', country: 'Land', description: 'Beschreibung',
+  rating: 'Bewertung', projectionType: 'Projektion', colorspace: 'Farbraum', bitsPerSample: 'Bits pro Kanal',
+  profileDescription: 'Farbprofil', fps: 'Bilder/s', livePhotoCVID: 'Live-Foto',
+};
+async function showExif(id) {
+  if (!id) return;
+  const body = h('div', { class: 'exif-body' }, h('div', { class: 'muted' }, h('span', { class: 'spinner' }), ' Wird gelesen …'));
+  const search = h('input', { type: 'search', class: 'exif-search', placeholder: 'Suchen (z. B. Objektiv, ISO, GPS) …', 'aria-label': 'EXIF-Daten durchsuchen' });
+  const title = h('h3', {}, 'EXIF-Daten');
+  const sub = h('div', { class: 'muted small-text' });
+  modal([h('div', { class: 'exif-modal' }, title, sub, search, body),
+    h('div', { class: 'actions' }, h('button', { class: 'primary', onclick: () => modal(null) }, 'Schließen'))]);
+  let r;
+  try { r = await api(`/api/exif/${id}?full=1`); } catch (e) { body.replaceChildren(h('div', { class: 'muted' }, 'Fehler: ' + e.message)); return; }
+  if (!$('#modal-box').contains(body)) return;
+  title.textContent = `EXIF-Daten – ${r.asset?.name || ''}`;
+  const n = r.tags ? Object.values(r.tags).reduce((t, g) => t + Object.keys(g).length, 0) : 0;
+  sub.textContent = r.tags ? `${n} Einträge aus der Originaldatei` : r.tagsError ? `Ausführliche Daten nicht lesbar: ${r.tagsError}` : 'Ausführliche Daten nicht verfügbar (exiftool fehlt) – hier die Übersicht aus Immich.';
+  const table = (obj, label) => h('table', {}, ...Object.entries(obj).map(([k, v]) => h('tr', {}, h('td', {}, label ? label(k) : k), h('td', {}, String(v)))));
+  const sections = [];
+  const fmtV = { fileSizeInByte: fmtMB, dateTimeOriginal: (v) => fmtWhen(v), modifyDate: (v) => fmtWhen(v), exposureTime: fmtShutter, focalLength: (v) => `${v} mm`, fNumber: (v) => `f/${v}` };
+  const ex = Object.fromEntries(Object.entries(r.exif || {}).filter(([, v]) => v != null && v !== '').map(([k, v]) => [k, fmtV[k] ? fmtV[k](v) : v]));
+  sections.push(h('details', { open: true }, h('summary', {}, 'Übersicht', h('span', { class: 'muted' }, 'aus Immich')), table(ex, (k) => EXIF_LABELS[k] || k)));
+  const order = (g) => { const i = ['IFD0', 'ExifIFD', 'Composite', 'GPS', 'XMP-xmp', 'XMP-dc', 'XMP-exif', 'XMP-tiff', 'XMP-aux', 'IPTC', 'File'].indexOf(g); return i < 0 ? 50 : i; };
+  const groups = Object.entries(r.tags || {}).sort(([a], [b]) => order(a) - order(b) || a.localeCompare(b));
+  groups.forEach(([g, tags], i) => sections.push(h('details', { open: i < 3 }, h('summary', {}, g, h('span', { class: 'muted' }, `${Object.keys(tags).length}`)), table(tags))));
+  body.replaceChildren(...sections);
+  search.addEventListener('input', () => {
+    const q = search.value.trim().toLowerCase();
+    for (const d of body.querySelectorAll('details')) {
+      let any = false;
+      for (const tr of d.querySelectorAll('tr')) { const hit = !q || tr.textContent.toLowerCase().includes(q); tr.classList.toggle('hide', !hit); any ||= hit; }
+      d.classList.toggle('hide', !any);
+      if (q && any) d.open = true;
+    }
+  });
+  if (!S.mobile) search.focus();
+}
+
 $('#btn-info').addEventListener('click', () => togglePhotoInfo());
 
 function stageMsg(html) {
@@ -2810,7 +3173,7 @@ $('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') moda
 
 // ---------------------------------------------------------------- settings (per device)
 const settings = (() => {
-  const d = { format: 'jpeg', quality: 95, stack: true, prefetch: 'auto', autosave: false, preview: 'auto', libView: 'timeline', libAspect: true, memories: true, source: 'immich', v: 2 };
+  const d = { format: 'jpeg', quality: 95, stack: true, prefetch: 'auto', autosave: false, preview: 'auto', libView: 'timeline', libAspect: true, memories: true, source: 'immich', openIn: 'viewer', v: 2 };
   let st = {};
   try { st = JSON.parse(localStorage.getItem('darkroom-settings') || '{}') || {}; } catch { /* defaults */ }
   if ((st.v || 1) < 2) { // older versions: three views, and Darkroom's own preview as the default
@@ -2861,21 +3224,26 @@ function openSettings() {
   lv.value = settings.libView === 'timeline' ? 'timeline' : 'grid';
   const asp = h('input', { type: 'checkbox', id: 'set-aspect', checked: settings.libAspect !== false });
   const mem = h('input', { type: 'checkbox', id: 'set-memories', checked: settings.memories !== false });
+  const oi = h('select', { id: 'set-open' },
+    h('option', { value: 'viewer' }, 'Ansicht – erst ansehen, dann „Bearbeiten“'),
+    h('option', { value: 'editor' }, 'Editor – direkt bearbeiten'));
+  oi.value = settings.openIn === 'editor' ? 'editor' : 'viewer';
   const apply = () => {
     const before = [settings.libView, settings.memories, settings.libAspect];
     Object.assign(settings, { format: fmt.value, quality: +q.value, stack: st.checked, prefetch: pf.value, autosave: as.checked, preview: pv.value,
-      libView: lv.value, libAspect: asp.checked, memories: mem.checked, source: src.value });
+      libView: lv.value, libAspect: asp.checked, memories: mem.checked, source: src.value, openIn: oi.value });
     ql.textContent = q.value; syncQ(); storeSettings();
     if (before[0] !== settings.libView || before[2] !== settings.libAspect) relayGrid();
     if (before[1] !== settings.memories) renderMemories();
   };
-  [fmt, q, st, lo, pf, as, pv, lv, asp, mem, src].forEach((x) => x.addEventListener(x === q ? 'input' : 'change', apply));
+  [fmt, q, st, lo, pf, as, pv, lv, asp, mem, src, oi].forEach((x) => x.addEventListener(x === q ? 'input' : 'change', apply));
   syncQ();
   modal([
     h('h3', {}, 'Einstellungen'),
     h('div', { class: 'settings' },
       h('h4', {}, 'Bibliothek'),
       h('div', { class: 'field' }, h('span', {}, 'Ansicht'), lv),
+      h('div', { class: 'field' }, h('span', {}, 'Foto öffnen in'), oi),
       h('label', { class: 'check autosave' }, asp, h('span', {}, h('b', {}, 'Fotos im echten Seitenverhältnis'), h('br'),
         h('span', { class: 'muted' }, 'Kacheln in Zeilen, nichts wird abgeschnitten. Aus: gleich große, quadratische Kacheln.'))),
       h('label', { class: 'check autosave' }, mem, h('span', {}, h('b', {}, 'Rückblick „Vor … Jahren“ anzeigen'), h('br'),
@@ -2994,7 +3362,19 @@ document.addEventListener('keydown', (e) => {
     if (ids.length && flagKey(e, ids, cur)) { e.preventDefault(); return; }
     if ((e.key === 'c' || e.key === 'C') && S.sel.size >= 2 && S.sel.size <= 4) { e.preventDefault(); compareView([...S.sel]); return; }
   }
+  if (S.view === 'viewer' && !typing && !mod && !e.altKey && $('#modal').classList.contains('hidden')) {
+    if (S.vAsset && flagKey(e, [S.vid], S.vAsset)) { e.preventDefault(); return; }
+    const k = e.key;
+    if (k === 'ArrowRight' || k === 'ArrowLeft') { e.preventDefault(); vGo(k === 'ArrowRight' ? 1 : -1); }
+    else if (k === 'e' || k === 'E' || k === 'Enter') { e.preventDefault(); editFromViewer(); }
+    else if (k === 'I') showExif(S.vid);
+    else if (k === 'i') togglePhotoInfo();
+    else if (k === 'z' || k === 'Z') vToggleZoom();
+    else if (k === 'Escape' || k === 'g' || k === 'G') location.hash = '#/';
+    return;
+  }
   if (S.view !== 'develop' || typing) return;
+  if (e.key === 'Tab' && !mod && !e.altKey) { e.preventDefault(); togglePanels(); return; }
   if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); gotoHistory(S.hIndex + (e.shiftKey ? 1 : -1)); return; }
   if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); gotoHistory(S.hIndex + 1); return; }
   if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); const c = saveChoices(); doSave(e.shiftKey && c.length > 2 ? c[1] : c[0]); return; }
@@ -3013,7 +3393,8 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'w' || e.key === 'W') setTool(S.tool === 'wb' ? null : 'wb');
   else if (e.key === 'z' || e.key === 'Z') toggleZoom();
   else if (e.key === 'g' || e.key === 'G') location.hash = '#/';
-  else if (e.key === 'i' || e.key === 'I') togglePhotoInfo();
+  else if (e.key === 'I') showExif(S.id);
+  else if (e.key === 'i') togglePhotoInfo();
   else if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && tag !== 'INPUT') neighbour(e.key === 'ArrowRight' ? 1 : -1);
 });
 
@@ -3046,7 +3427,14 @@ function setCat(cat) {
 }
 $$('#m-bar [data-cat]').forEach((b) => b.addEventListener('click', () => setCat(b.dataset.cat)));
 $('#m-bar [data-act=auto]').addEventListener('click', () => { if (S.recipe) toast(autoTone() === 'undone' ? 'Automatik zurückgenommen.' : 'Automatische Tonwerte angewendet.', { ms: 1500 }); });
-$('#m-back').addEventListener('click', () => { location.hash = '#/'; });
+$('#m-back').addEventListener('click', () => {
+  if (S.view !== 'develop') { location.hash = '#/'; return; }
+  // editor -> viewer: show the saved result if there is one
+  const v = targetVersion();
+  const to = v ? v.editId : S.openedVia || S.id;
+  if (S.fromViewer && (S.fromViewer === S.id || S.fromViewer === S.openedVia) && !v) { history.back(); return; }
+  location.hash = `#/view/${to}`;
+});
 
 // ====================================================================== install as app
 const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
