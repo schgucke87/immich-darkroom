@@ -150,7 +150,9 @@ Unter *Effekte → Objektivunschärfe* (wie „Objektivunschärfe“ in Lightroo
 schätzt ein neuronales Netz die Tiefe des Fotos (**Depth Anything V2 Small**, Apache-2.0, auf dem
 Prozessor, ca. 1–3 s, danach im Cache). Daraus wird pro Pixel berechnet, wie stark es
 verschwimmt – wie bei einem echten Objektiv wächst die Unschärfe mit dem Abstand zur Schärfeebene,
-nach hinten und nach vorne.
+nach hinten und nach vorne. Während der Berechnung läuft ein Scan über das Foto; danach wird die
+gefundene Tiefenkarte kurz eingeblendet. Schlägt sie fehl, gibt es „↻ Erneut versuchen“ (auch
+„⌖ Fokus“ und „Tiefe“ starten einen neuen Versuch).
 
 - **⌖ Fokus:** ins Bild klicken – diese Stelle (und alles in derselben Entfernung) bleibt scharf.
 - **Unschärfe:** wie weit die Blende „offen“ ist. **Fokusebene:** Entfernung der Schärfe

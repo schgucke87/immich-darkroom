@@ -9,7 +9,7 @@ const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=sw
 const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
 const errs = [];
 page.on('pageerror', (e) => errs.push(e.message));
-page.on('console', (m) => { if (m.type() === 'error') errs.push(m.text()); });
+page.on('console', (m) => { if (m.type() === 'error' && !m.text().includes('500')) errs.push(m.text()); });
 const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process.exitCode = 1; };
 const state = async () => (await fetch(mock + '/mock/state', { headers: { 'x-api-key': 'test-key' } })).json();
 const cr2 = Object.values((await state()).assets).find((a) => a.originalFileName === 'IMG_0001.CR2');
@@ -28,8 +28,32 @@ await openPanel('Objektivunschärfe');
 await page.waitForTimeout(300);
 ok((await page.textContent('#lb-info')).includes('KI'), 'hint before first use');
 const p0 = await pixels();
+// the first attempt fails (slowly): overlay while it runs, then a way to try again
+let calls = 0;
+await page.route('**/api/depth/**', async (route) => {
+  calls++;
+  await new Promise((r) => setTimeout(r, 1500));
+  await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ detail: 'Testfehler' }) });
+});
 await page.click('#btn-focus');
+await page.waitForTimeout(500);
+const scan = await page.evaluate(() => {
+  const s = document.querySelector('#depth-scan'), r = s.getBoundingClientRect(), c = document.querySelector('#canvas').getBoundingClientRect();
+  return { vis: !s.classList.contains('hidden'), text: s.textContent, fit: Math.abs(r.width - Math.min(c.width, document.querySelector('#stage').clientWidth)) < 2 && r.height > 50 };
+});
+ok(scan.vis && scan.text.includes('Tiefe wird erkannt') && scan.fit, 'overlay over the photo while the depth is estimated ' + JSON.stringify(scan));
+await page.waitForSelector('#btn-depth-retry', { timeout: 10000 });
+ok(await page.isHidden('#depth-scan') && (await page.textContent('#lb-info')).includes('Testfehler'), 'error shown, overlay gone: ' + (await page.textContent('#lb-info')));
+await page.waitForTimeout(300);
+ok(calls === 1, 'no automatic retry loop (' + calls + ' calls)');
+await page.unroute('**/api/depth/**');
+await page.evaluate(() => { const b = document.querySelector('#btn-depth'); new MutationObserver(() => { if (b.classList.contains('active')) window.__revealed = true; }).observe(b, { attributes: true }); });
+await page.click('#btn-depth-retry');
 await page.waitForFunction(() => window.__darkroom.depth, null, { timeout: 60000 });
+ok(!(await page.$('#btn-depth-retry')), 'retry works');
+ok(await page.evaluate(() => window.__revealed), 'depth map shown for a moment');
+await page.waitForFunction(() => !window.__darkroom.showDepth, null, { timeout: 5000 });
+await page.waitForTimeout(200);
 const st = await page.evaluate(() => ({ amount: window.__darkroom.recipe.lensBlur.amount, tool: window.__darkroom.tool, d: [window.__darkroom.depth.w, window.__darkroom.depth.h] }));
 ok(st.amount === 50 && st.tool === 'focus', `focus tool on, amount 50 (${JSON.stringify(st)})`);
 ok(Math.max(...st.d) === 1024, 'depth map at the working size');

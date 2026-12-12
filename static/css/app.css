@@ -638,3 +638,14 @@ body.mobile .grid.timeline.square .cell { border-radius: 2px; }
 .quick-badge .spinner { width: 11px; height: 11px; }
 /* long dialogs (e.g. settings on a phone) scroll instead of running off the screen */
 .modal-box { max-height: calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow-y: auto; overscroll-behavior: contain; }
+
+/* ---- lens blur: overlay while the depth is estimated */
+.depth-scan { position: absolute; z-index: 5; overflow: hidden; pointer-events: none; background: rgba(8,12,20,.35); animation: depth-in .3s ease-out; }
+.depth-sweep { position: absolute; left: 0; right: 0; top: 0; height: 45%; background: linear-gradient(180deg, transparent, rgba(120,200,255,.10) 70%, rgba(150,220,255,.45) 98%, rgba(255,255,255,.8)); animation: depth-sweep 1.8s cubic-bezier(.45,.05,.55,.95) infinite; }
+.depth-label { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); display: flex; align-items: center; gap: 8px; padding: 7px 14px; border-radius: 16px; background: rgba(0,0,0,.65); color: #e6e6e6; font-size: 13px; white-space: nowrap; }
+.depth-label .spinner { width: 12px; height: 12px; }
+#depth-scan-t { color: var(--muted); font-variant-numeric: tabular-nums; }
+@keyframes depth-sweep { from { transform: translateY(-100%); } to { transform: translateY(225%); } }
+@keyframes depth-in { from { opacity: 0; } to { opacity: 1; } }
+#lb-info button { margin-top: 6px; }
+@media (prefers-reduced-motion: reduce) { .depth-sweep { animation: none; display: none; } }

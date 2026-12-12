@@ -1014,7 +1014,7 @@ async function openAsset(id) {
     S.px = px; S.mode = px.mode;
     R.setProxy(px);
     R.setLens(null); S.lens = null;
-    R.setDepth(null); S.depth = null; S.depthId = null; S.depthErr = null; S.showDepth = false;
+    R.setDepth(null); S.depth = null; S.depthId = null; S.depthErr = null; S.showDepth = false; S.depthReveal = null;
     local.reset();
     let recipe = null, note = '';
     const vs = info.versions || [];
@@ -1949,8 +1949,8 @@ function buildPanels() {
   // ------------------------------------------------ lens blur (bokeh)
   panelsEl.append(M(panel('lensblur', 'Objektivunschärfe', [
     h('div', { class: 'btnrow' },
-      h('button', { class: 'small', id: 'btn-focus', title: 'Fokuspunkt ins Bild klicken', onclick: () => { if (!(S.recipe.lensBlur.amount > 0)) { S.recipe.lensBlur.amount = 50; refreshControls(); commit('Objektivunschärfe'); } loadDepth(); setTool(S.tool === 'focus' ? null : 'focus'); } }, '⌖ Fokus'),
-      h('button', { class: 'small', id: 'btn-depth', title: 'Tiefenkarte anzeigen (hell = nah, grün = scharf)', onclick: () => { S.showDepth = !S.showDepth; updateToolButtons(); draw(); } }, 'Tiefe')),
+      h('button', { class: 'small', id: 'btn-focus', title: 'Fokuspunkt ins Bild klicken', onclick: () => { if (!(S.recipe.lensBlur.amount > 0)) { S.recipe.lensBlur.amount = 50; refreshControls(); commit('Objektivunschärfe'); } loadDepth(true); setTool(S.tool === 'focus' ? null : 'focus'); } }, '⌖ Fokus'),
+      h('button', { class: 'small', id: 'btn-depth', title: 'Tiefenkarte anzeigen (hell = nah, grün = scharf)', onclick: () => { S.depthReveal = null; S.showDepth = !S.showDepth; if (S.showDepth) loadDepth(true); updateToolButtons(); draw(); } }, 'Tiefe')),
     h('div', { id: 'lb-info', class: 'hint' }),
     slider('lensBlur.amount', 'Unschärfe', 0, 100, 1, { signed: false }),
     slider('lensBlur.focus', 'Fokusebene', 0, 100, 0.1, { signed: false }),
@@ -2149,14 +2149,24 @@ function sampleSource(u, v, rad = 3) {
   return n ? acc.map((a) => a / n) : null;
 }
 // ---------------------------------------------------------------- lens blur (depth map from the server)
-async function loadDepth() {
+/** force: try again after an error (an automatic call never repeats a failed one) */
+async function loadDepth(force = false) {
   const id = S.id;
-  if (!id || S.depthId === id || S.depthLoading === id || S.depthErr) return;
+  if (!id || S.depthId === id || S.depthLoading === id) return;
+  if (S.depthErr && !force) return;
+  S.depthErr = null;
   S.depthLoading = id;
+  S.depthT0 = performance.now();
   renderLbInfo();
+  depthScan();
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 300000);
   try {
-    const r = await authFetch(`/api/depth/${id}`);
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+    let r;
+    try { r = await authFetch(`/api/depth/${id}`, { signal: ac.signal }); } catch (e) {
+      throw new Error(ac.signal.aborted ? 'Zeitüberschreitung' : e instanceof TypeError ? 'Server nicht erreichbar' : e.message);
+    }
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText || `Fehler ${r.status}`);
     const bmp = await createImageBitmap(await r.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
     const c = document.createElement('canvas');
     c.width = bmp.width; c.height = bmp.height;
@@ -2174,13 +2184,33 @@ async function loadDepth() {
       Object.assign(lb, { fx: 0.5, fy: 0.5, focus: depthAt(0.5, 0.5, 0.06) });
       refreshControls(); saveDraftSoon();
     }
+    // show what was found for a moment: bright = near, green = in focus
+    if (!S.showDepth) {
+      S.depthReveal = id; S.showDepth = true; updateToolButtons();
+      setTimeout(() => { if (S.depthReveal === id) { S.depthReveal = null; if (S.id === id) { S.showDepth = false; updateToolButtons(); draw(); } } }, 1400);
+    }
     draw();
   } catch (e) {
-    if (S.id === id) { S.depthErr = e.message; toast(`Tiefenkarte: ${e.message}`); }
+    if (S.id === id) { S.depthErr = e.message || 'Fehler'; toast(`Tiefenkarte: ${S.depthErr}`); }
   } finally {
+    clearTimeout(timer);
     if (S.depthLoading === id) S.depthLoading = null;
     renderLbInfo();
   }
+}
+/** overlay over the photo while the depth is estimated: a scan sweeping over the picture */
+function depthScan() {
+  const el = $('#depth-scan');
+  const on = S.depthLoading && S.depthLoading === S.id && S.view === 'develop';
+  el.classList.toggle('hidden', !on);
+  if (!on) return;
+  const sr = stage.getBoundingClientRect(), cr = canvas.getBoundingClientRect();
+  const l = Math.max(0, cr.left - sr.left), t = Math.max(0, cr.top - sr.top);
+  const r = Math.min(sr.width, cr.right - sr.left), b = Math.min(sr.height, cr.bottom - sr.top);
+  Object.assign(el.style, { left: `${l}px`, top: `${t}px`, width: `${Math.max(0, r - l)}px`, height: `${Math.max(0, b - t)}px` });
+  const sec = Math.floor((performance.now() - S.depthT0) / 1000);
+  $('#depth-scan-t').textContent = sec >= 2 ? ` ${sec} s` : '';
+  requestAnimationFrame(depthScan);
 }
 /** median depth (0..100) around source position u,v (radius r, fraction of the long edge) */
 function depthAt(u, v, r = 0.015) {
@@ -2211,8 +2241,13 @@ function pickFocus(e) {
 function renderLbInfo() {
   const el = $('#lb-info');
   if (!el) return;
-  el.textContent = S.depthErr ? `Nicht verfügbar: ${S.depthErr}`
-    : S.depthLoading ? 'Tiefenkarte wird berechnet …'
+  el.replaceChildren();
+  if (S.depthErr) {
+    el.append(`Tiefenkarte fehlgeschlagen: ${S.depthErr} `,
+      h('button', { class: 'small', id: 'btn-depth-retry', onclick: () => loadDepth(true) }, '↻ Erneut versuchen'));
+    return;
+  }
+  el.textContent = S.depthLoading ? 'Tiefenkarte wird berechnet …'
     : S.depth ? (R.lbOk ? 'Fokuspunkt mit ⌖ ins Bild klicken. „Tiefe“ zeigt die Tiefenkarte, grün = scharf.' : 'Die Vorschau dieses Browsers kann die Unschärfe nicht zeigen – die 1:1-Ansicht und der Export enthalten sie.')
     : 'Die Tiefe wird beim ersten Einschalten per KI aus dem Foto geschätzt.';
 }
