@@ -21,6 +21,7 @@
   <div class="brand"><span class="logo"></span><span class="brand-text">Darkroom</span></div>
   <nav class="modes">
     <button data-view="library" class="mode-btn">Bibliothek</button>
+    <button data-view="albums" class="mode-btn">Alben</button>
     <button data-view="develop" class="mode-btn d-only">Entwickeln</button>
     <button data-view="tools" class="mode-btn">Werkzeuge</button>
   </nav>
@@ -64,6 +65,7 @@
           <li data-coll="all" class="active">Alle Fotos</li>
           <li data-coll="fav">★ Favoriten</li>
           <li data-coll="drafts"><span>✎ Entwürfe</span><span class="count" id="coll-drafts-count"></span></li>
+          <li id="coll-album" class="m-only-li hidden"></li>
         </ul>
         <div class="side-title">Alben</div>
         <ul id="albums"></ul>
@@ -98,6 +100,17 @@
       <div id="memories" class="memories hidden"></div>
       <div id="grid" class="grid"></div>
       <div id="grid-more" class="grid-more"></div>
+    </div>
+  </section>
+
+  <!-- ======================= ALBUMS ======================= -->
+  <section id="albums-view" class="view hidden">
+    <div class="albums-wrap">
+      <div class="albums-bar">
+        <h2>Alben <span id="albums-count" class="muted"></span></h2>
+        <input id="album-search" type="search" placeholder="Alben durchsuchen…">
+      </div>
+      <div id="album-grid" class="album-grid"></div>
     </div>
   </section>
 
@@ -187,6 +200,12 @@
     </nav>
   </section>
 </main>
+<!-- mobile: bottom navigation like the Immich app -->
+<nav id="m-nav" class="m-nav">
+  <button data-view="library" class="m-nav-btn"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="M21 15l-5-5L5 21"/></svg><span>Fotos</span></button>
+  <button data-view="albums" class="m-nav-btn"><svg viewBox="0 0 24 24"><rect x="7" y="7" width="14" height="14" rx="2"/><path d="M3 17V5a2 2 0 012-2h12"/><path d="M21 17l-4-4-6 6"/></svg><span>Alben</span></button>
+  <button data-view="tools" class="m-nav-btn"><svg viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 00-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 005.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z"/></svg><span>Werkzeuge</span></button>
+</nav>
 
 <div id="modal" class="modal hidden"><div class="modal-box" id="modal-box"></div></div>
 <div id="toast" class="toast hidden"></div>

@@ -119,7 +119,7 @@ async def album_create(req: Request):
 
 @app.get("/api/albums")
 def albums(assetId: str | None = None):
-    return [{"id": al["id"], "albumName": al["albumName"], "assetCount": len(al["assets"]), "updatedAt": now(), "albumThumbnailAssetId": None}
+    return [{"id": al["id"], "albumName": al["albumName"], "assetCount": len(al["assets"]), "updatedAt": now(), "albumThumbnailAssetId": next(iter(sorted(al["assets"])), None)}
             for al in ALBUMS.values() if not assetId or assetId in al["assets"]]
 
 def get(aid):

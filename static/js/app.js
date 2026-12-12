@@ -99,6 +99,7 @@ function route() {
   const t = location.hash.match(/^#\/tools(?:\/([\w-]+))?/);
   if (m) { if (S.id !== m[1] || S.reload === m[1]) openAsset(m[1]); showView('develop'); }
   else if (t) { showView('tools'); tools.open(t[1]); }
+  else if (/^#\/albums/.test(location.hash)) showView('albums');
   else showView('library');
 }
 window.addEventListener('hashchange', route);
@@ -110,15 +111,20 @@ function showView(v) {
   $('#library').classList.toggle('hidden', v !== 'library');
   $('#develop').classList.toggle('hidden', v !== 'develop');
   $('#tools').classList.toggle('hidden', v !== 'tools');
+  $('#albums-view').classList.toggle('hidden', v !== 'albums');
+  if (v === 'albums') renderAlbumsView();
   $('#dev-tools').classList.toggle('hidden', v !== 'develop');
-  $$('.mode-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
+  $$('.mode-btn, .m-nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
   if (v === 'develop') requestAnimationFrame(() => { layout(); draw(); });
   if (v === 'library' && (!S.lib.items.length || S.lib.stale)) { S.lib.stale = false; loadGrid(true); }
   else if (v === 'library') refreshDraftCount();
   if (v !== 'develop' && updates.ready) updates.apply();
 }
-$$('.mode-btn').forEach((b) => b.addEventListener('click', () => {
-  if (b.dataset.view === 'library') location.hash = '#/';
+$$('.mode-btn, .m-nav-btn').forEach((b) => b.addEventListener('click', () => {
+  if (b.dataset.view === 'library') {
+    if (S.view === 'library') $('#grid-wrap').scrollTo({ top: 0, behavior: 'smooth' }); // like Immich: tap again = back to the top
+    location.hash = '#/';
+  } else if (b.dataset.view === 'albums') location.hash = '#/albums';
   else if (b.dataset.view === 'tools') location.hash = '#/tools';
   else if (S.id) location.hash = `#/edit/${S.id}`;
   else toast('Wähle zuerst ein Foto in der Bibliothek.');
@@ -143,6 +149,8 @@ async function checkStatus() {
 async function loadAlbums() {
   try {
     const al = await api('/api/albums');
+    S.albums = al;
+    if (S.view === 'albums') renderAlbumsView();
     const ul = $('#albums'); ul.innerHTML = '';
     for (const a of al) {
       const li = h('li', { 'data-album': a.id }, h('span', {}, a.name || '(ohne Name)'), h('span', { class: 'count' }, String(a.count ?? '')));
@@ -152,9 +160,45 @@ async function loadAlbums() {
   } catch (e) { /* ignore */ }
 }
 
+// ---------------------------------------------------------------- albums view (own tab, like the Immich app)
+function renderAlbumsView() {
+  const grid = $('#album-grid');
+  if (!S.albums) { grid.innerHTML = '<div class="grid-more"><span class="spinner"></span></div>'; loadAlbums(); return; }
+  const q = ($('#album-search').value || '').trim().toLowerCase();
+  const list = S.albums.filter((a) => !q || (a.name || '').toLowerCase().includes(q));
+  $('#albums-count').textContent = S.albums.length ? String(S.albums.length) : '';
+  grid.innerHTML = '';
+  if (!list.length) { grid.append(h('div', { class: 'grid-more' }, S.albums.length ? 'Kein Album gefunden' : 'Noch keine Alben in Immich')); return; }
+  for (const a of list) {
+    const card = h('button', { class: 'album-card' + (S.lib.albumId === a.id ? ' active' : ''), 'data-album': a.id, title: a.name || '' },
+      h('span', { class: 'album-cover' }, a.thumb ? h('img', { src: `/api/thumb/${a.thumb}`, alt: '', loading: 'lazy' }) : null),
+      h('span', { class: 'album-name' }, a.name || '(ohne Name)'),
+      h('span', { class: 'album-count muted' }, `${a.count ?? 0} ${a.count === 1 ? 'Foto' : 'Fotos'}`));
+    card.addEventListener('click', () => openAlbum(a.id));
+    grid.append(card);
+  }
+}
+$('#album-search').addEventListener('input', debounce(renderAlbumsView, 150));
+function openAlbum(id) {
+  const li = $(`#albums li[data-album="${id}"]`) || $('#coll-album');
+  selectCollection({ albumId: id }, li);
+  location.hash = '#/';
+}
+
 function selectCollection(opts, li) {
   $$('#collections li, #albums li').forEach((x) => x.classList.remove('active'));
   li.classList.add('active');
+  // the album being shown, as a chip (on the phone the album list is in the Alben tab)
+  const chip = $('#coll-album');
+  const al = opts.albumId && (S.albums || []).find((a) => a.id === opts.albumId);
+  chip.classList.toggle('hidden', !opts.albumId);
+  chip.innerHTML = '';
+  if (opts.albumId) {
+    const x = h('span', { class: 'chip-x', title: 'Album schließen', role: 'button' }, '×');
+    x.addEventListener('click', (e) => { e.stopPropagation(); selectCollection({}, $('#collections li[data-coll="all"]')); });
+    chip.append(h('span', {}, '▣ ' + (al?.name || 'Album')), x);
+    chip.classList.add('active');
+  }
   S.lib.albumId = opts.albumId || null;
   S.lib.fav = !!opts.fav;
   S.lib.drafts = !!opts.drafts;
@@ -188,11 +232,14 @@ async function loadGrid(reset) {
 }
 
 // ---------------------------------------------------------------- library: grid or timeline (by day, like Immich)
+// views: timeline (by day), justified (rows in the photos' aspect ratio), grid (square)
 const timelineOn = () => settings.libView === 'timeline' && !S.lib.query;
 function clearGrid() {
   const g = $('#grid');
   g.innerHTML = '';
   g.classList.toggle('timeline', timelineOn());
+  // search results are sorted by relevance: no days, but keep the aspect ratio
+  g.classList.toggle('justified', settings.libView === 'justified' || (settings.libView === 'timeline' && !!S.lib.query));
 }
 /** re-lay the loaded photos (after switching the view in the settings) */
 function relayGrid() {
@@ -215,6 +262,7 @@ function dayLabel(key) {
 const monthLabel = (key) => (key === 'unknown' ? 'Ohne Datum' : dayDate(key).toLocaleDateString('de-DE', { month: 'long', year: 'numeric', timeZone: 'UTC' }));
 function appendItems(items) {
   const g = $('#grid');
+  if (g.classList.contains('justified')) { items.forEach((a) => g.append(tlCell(a))); return; }
   if (!g.classList.contains('timeline')) { items.forEach((a) => g.append(cell(a))); return; }
   for (const a of items) {
     const key = /^\d{4}-\d{2}-\d{2}/.test(a.date || '') ? a.date.slice(0, 10) : 'unknown';
@@ -2564,7 +2612,7 @@ $('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') moda
 
 // ---------------------------------------------------------------- settings (per device)
 const settings = (() => {
-  const d = { format: 'jpeg', quality: 95, stack: true, prefetch: 'auto', autosave: false, preview: 'auto', libView: 'grid', memories: true };
+  const d = { format: 'jpeg', quality: 95, stack: true, prefetch: 'auto', autosave: false, preview: 'auto', libView: 'timeline', memories: true };
   try { Object.assign(d, JSON.parse(localStorage.getItem('darkroom-settings') || '{}')); } catch { /* defaults */ }
   if (localStorage.getItem('darkroom-q')) d.quality = +localStorage.getItem('darkroom-q');
   if (localStorage.getItem('darkroom-fmt')) d.format = localStorage.getItem('darkroom-fmt');
@@ -2598,8 +2646,9 @@ function openSettings() {
   pv.value = settings.preview;
   const as = h('input', { type: 'checkbox', checked: settings.autosave });
   const lv = h('select', { id: 'set-libview' },
-    h('option', { value: 'grid' }, 'Raster (quadratisch)'),
-    h('option', { value: 'timeline' }, 'Zeitachse (nach Tag, wie Immich)'));
+    h('option', { value: 'timeline' }, 'Zeitachse (nach Tag, wie Immich)'),
+    h('option', { value: 'justified' }, 'Raster im Seitenverhältnis'),
+    h('option', { value: 'grid' }, 'Raster (quadratisch)'));
   lv.value = settings.libView;
   const mem = h('input', { type: 'checkbox', id: 'set-memories', checked: settings.memories !== false });
   const apply = () => {

@@ -16,7 +16,7 @@ async function run(viewport, mobile) {
   await page.clock.setFixedTime(new Date('2026-05-02T10:00:00'));
   await page.goto(base + '/');
   await page.waitForSelector('#grid .cell');
-  ok(!(await page.$('#grid.timeline')), 'square grid by default');
+  ok(!!(await page.$('#grid.timeline .day')), 'timeline is the default view');
   // memories
   await page.waitForSelector('#memories:not(.hidden) .mem-card');
   const mem = await page.$$eval('.mem-card', (cs) => cs.map((c) => c.textContent));
@@ -29,12 +29,6 @@ async function run(viewport, mobile) {
   ok(await page.$eval('#memories', (m) => m.classList.contains('collapsed')), 'collapsed state remembered');
   await page.click('.mem-head');
   ok(!(await page.$eval('#memories', (m) => m.classList.contains('collapsed'))), 'expand again');
-  // settings: timeline
-  if (mobile) {
-    await page.evaluate(() => document.querySelector('#btn-settings').click());
-  } else await page.click('#btn-settings');
-  await page.selectOption('#set-libview', 'timeline');
-  await page.locator('.modal .actions button', { hasText: 'Fertig' }).click();
   await page.waitForSelector('#grid.timeline .day');
   const days = await page.$$eval('#grid .day', (ds) => ds.map((d) => [d.dataset.day, d.querySelector('.day-head').textContent, d.querySelectorAll('.cell').length]));
   ok(days.length === 3 && days[0][0] === '2023-05-03' && days[0][1].includes('3. Mai 2023'), 'grouped by day, newest first: ' + JSON.stringify(days));
@@ -67,11 +61,19 @@ async function run(viewport, mobile) {
   // search: plain grid (relevance order)
   await page.fill('#search', 'IMG');
   await page.waitForFunction(() => !document.querySelector('#grid.timeline') && document.querySelectorAll('#grid .cell').length === 1);
-  ok(true, 'search results without day groups');
+  ok(!!(await page.$('#grid.justified')), 'search results without day groups, in the aspect ratio');
   await page.fill('#search', '');
   await page.waitForSelector('#grid.timeline .day');
-  // switch back
+  // third view: rows in the aspect ratio, no days
   await page.evaluate(() => document.querySelector('#btn-settings').click());
+  await page.selectOption('#set-libview', 'justified');
+  await page.waitForSelector('#grid.justified > .cell');
+  ok(!(await page.$('#grid .day')) && (await page.$$('#grid > .cell')).length === 3, 'justified grid without days');
+  await page.waitForFunction(() => [...document.querySelectorAll('#grid .cell img')].every((i) => i.complete));
+  await page.waitForTimeout(200);
+  const js = await page.$$eval('#grid .cell', (cs) => cs.map((c) => { const r = c.getBoundingClientRect(); const i = c.querySelector('img'); return [r.width / r.height, i.naturalWidth / i.naturalHeight]; }));
+  ok(js.every(([a, b]) => Math.abs(a / b - 1) < 0.15), 'justified cells in the photo aspect ratio');
+  // square grid
   await page.selectOption('#set-libview', 'grid');
   await page.uncheck('#set-memories');
   await page.locator('.modal .actions button', { hasText: 'Fertig' }).click();
@@ -79,7 +81,63 @@ async function run(viewport, mobile) {
   ok(await page.$eval('#memories', (m) => m.classList.contains('hidden')), 'memories can be turned off');
   await ctx.close();
 }
+async function albumsAndNav(viewport, mobile) {
+  const ctx = await browser.newContext(mobile ? { viewport, isMobile: true, hasTouch: true, deviceScaleFactor: 2 } : { viewport });
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => errs.push(e.message));
+  await page.goto(base + '/');
+  await page.waitForSelector('#grid .cell');
+  const tag = mobile ? 'mobile' : 'desktop';
+  if (mobile) {
+    ok(await page.isVisible('#m-nav') && !(await page.isVisible('#topbar .modes')), 'mobile: bottom navigation instead of the top tabs');
+    const nav = await page.locator('#m-nav').boundingBox();
+    ok(nav.y + nav.height >= viewport.height - 1, 'mobile: navigation at the bottom');
+    const wrap = await page.locator('#grid-wrap').boundingBox();
+    ok(wrap.y + wrap.height <= nav.y + 1, 'mobile: photos end above the navigation');
+    ok(!(await page.isVisible('#albums li')), 'mobile: albums not in the chip row');
+    await page.click('#m-nav [data-view=albums]');
+  } else {
+    ok(!(await page.isVisible('#m-nav')), 'desktop: no bottom navigation');
+    await page.click('#topbar .mode-btn[data-view=albums]');
+  }
+  await page.waitForSelector('#album-grid .album-card');
+  const cards = await page.$$eval('.album-card', (cs) => cs.map((c) => c.textContent));
+  await page.waitForFunction(() => document.querySelector('.album-card img')?.complete);
+  ok(cards.length === 1 && cards[0].includes('Urlaub') && cards[0].includes('1 Foto'), `${tag}: album cards ${JSON.stringify(cards)}`);
+  ok(await page.evaluate(() => location.hash === '#/albums' && document.body.dataset.view === 'albums'), `${tag}: albums view + route`);
+  ok(await page.$eval(mobile ? '#m-nav [data-view=albums]' : '.mode-btn[data-view=albums]', (b) => b.classList.contains('active')), `${tag}: albums tab active`);
+  await page.fill('#album-search', 'xyz');
+  await page.waitForSelector('#album-grid .grid-more');
+  await page.fill('#album-search', 'url');
+  await page.waitForSelector('#album-grid .album-card');
+  await page.screenshot({ path: `${out}/albums_${tag}.png` });
+  await page.click('.album-card');
+  await page.waitForFunction(() => location.hash === '#/' && window.__darkroom.lib.albumId && !window.__darkroom.lib.loading && document.querySelectorAll('#grid .cell').length === 1);
+  ok(true, `${tag}: album opens in the library`);
+  if (mobile) {
+    ok((await page.textContent('#coll-album')).includes('Urlaub') && await page.isVisible('#coll-album'), 'mobile: album chip');
+    await page.screenshot({ path: `${out}/album_open_mobile.png` });
+    await page.click('#coll-album .chip-x');
+    await page.waitForFunction(() => !window.__darkroom.lib.albumId && !window.__darkroom.lib.loading && document.querySelectorAll('#grid .cell').length === 3);
+    ok(await page.isHidden('#coll-album'), 'mobile: album closed with ×');
+    // open a photo: navigation hides, back shows it again
+    await page.click('#grid .cell >> nth=0');
+    await page.waitForFunction(() => window.__darkroom.px);
+    ok(await page.isHidden('#m-nav'), 'mobile: no navigation while developing');
+    await page.click('#m-back');
+    await page.waitForFunction(() => document.body.dataset.view === 'library');
+    ok(await page.isVisible('#m-nav'), 'mobile: navigation back in the library');
+    await page.click('#m-nav [data-view=tools]');
+    await page.waitForFunction(() => document.body.dataset.view === 'tools');
+    ok(await page.$eval('#m-nav [data-view=tools]', (b) => b.classList.contains('active')), 'mobile: tools tab');
+  } else {
+    ok(await page.$eval('#albums li.active', (li) => li.textContent.includes('Urlaub')), 'desktop: album marked in the sidebar');
+  }
+  await ctx.close();
+}
 await run({ width: 1400, height: 900 }, false);
 await run({ width: 390, height: 844 }, true);
+await albumsAndNav({ width: 1400, height: 900 }, false);
+await albumsAndNav({ width: 390, height: 844 }, true);
 ok(!errs.length, 'no errors ' + JSON.stringify(errs));
 await browser.close();

@@ -54,10 +54,18 @@ Sie greift über die Immich-API auf deine Bibliothek zu. Das **Original bleibt i
 
 ## Zeitachse und Rückblick
 
-- **Ansicht** (⚙ Einstellungen → Bibliothek): *Raster* (quadratische Kacheln) oder *Zeitachse*
-  wie in Immich – nach Monat und Tag gruppiert, die Fotos in ihrem Seitenverhältnis in Zeilen.
-  Der Kreis neben einem Tag wählt alle Fotos dieses Tages aus (z. B. für HDR, Bewerten, Export).
-  Suchergebnisse sind nach Relevanz sortiert und erscheinen deshalb immer als Raster.
+- **Ansicht** (⚙ Einstellungen → Bibliothek):
+  - *Zeitachse* (Standard) wie in Immich – nach Monat und Tag gruppiert, die Fotos in ihrem
+    Seitenverhältnis in Zeilen. Der Kreis neben einem Tag wählt alle Fotos dieses Tages aus
+    (z. B. für HDR, Bewerten, Export).
+  - *Raster im Seitenverhältnis* – dieselben Zeilen, ohne Tagesgruppen.
+  - *Raster (quadratisch)* – gleich große, beschnittene Kacheln.
+
+  Suchergebnisse sind nach Relevanz sortiert und erscheinen deshalb ohne Tagesgruppen.
+- **Alben** als eigener Bereich (oben „Alben“, auf dem Handy unten): Kacheln mit Titelbild,
+  Anzahl und Suche; ein Tipp öffnet das Album in der Bibliothek.
+- **Auf dem Handy** liegt die Navigation unten wie in der Immich-App: *Fotos · Alben ·
+  Werkzeuge*. Beim Entwickeln wird sie ausgeblendet; „Fotos“ nochmals antippen springt nach oben.
 - **Rückblick „Vor … Jahren“:** oben in „Alle Fotos“ eine Karte pro Jahr mit Fotos von genau
   diesem Kalendertag (Ortszeit der Aufnahme). Ein Klick zeigt die Fotos jenes Tages mit allen
   Werkzeugen, „← Zurück“ führt zurück. Mit ▾ einklappbar (bleibt gemerkt), in den
