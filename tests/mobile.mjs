@@ -7,6 +7,8 @@ const base = process.env.APP || 'http://localhost:8080';
 const browser = await chromium.launch({ args: ['--use-gl=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
 const ctx = await browser.newContext({ ...devices['Pixel 7'], deviceScaleFactor: 1 });
 const page = await ctx.newPage();
+// Darkroom's own preview (its size depends on the device); the Immich preview has its own test
+await page.addInitScript(() => { if (!localStorage.getItem('darkroom-settings')) localStorage.setItem('darkroom-settings', JSON.stringify({ source: 'darkroom', v: 2 })); });
 const errs = [];
 page.on('pageerror', (e) => errs.push('pageerror ' + e.message));
 page.on('console', (m) => { if (m.type() === 'error') errs.push('console ' + m.text()); });

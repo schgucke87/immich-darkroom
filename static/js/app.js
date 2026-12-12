@@ -233,14 +233,16 @@ async function loadGrid(reset) {
 }
 
 // ---------------------------------------------------------------- library: grid or timeline (by day, like Immich)
-// views: timeline (by day), justified (rows in the photos' aspect ratio), grid (square)
+// views: timeline (by day) or grid; either one in the photos' aspect ratio (rows) or square
 const timelineOn = () => settings.libView === 'timeline' && !S.lib.query;
 function clearGrid() {
   const g = $('#grid');
   g.innerHTML = '';
+  const ar = settings.libAspect !== false;
   g.classList.toggle('timeline', timelineOn());
-  // search results are sorted by relevance: no days, but keep the aspect ratio
-  g.classList.toggle('justified', settings.libView === 'justified' || (settings.libView === 'timeline' && !!S.lib.query));
+  // search results are sorted by relevance: never grouped by day
+  g.classList.toggle('justified', ar && !timelineOn());
+  g.classList.toggle('square', !ar);
 }
 /** re-lay the loaded photos (after switching the view in the settings) */
 function relayGrid() {
@@ -2647,8 +2649,16 @@ $('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') moda
 
 // ---------------------------------------------------------------- settings (per device)
 const settings = (() => {
-  const d = { format: 'jpeg', quality: 95, stack: true, prefetch: 'auto', autosave: false, preview: 'auto', libView: 'timeline', memories: true, source: 'darkroom' };
-  try { Object.assign(d, JSON.parse(localStorage.getItem('darkroom-settings') || '{}')); } catch { /* defaults */ }
+  const d = { format: 'jpeg', quality: 95, stack: true, prefetch: 'auto', autosave: false, preview: 'auto', libView: 'timeline', libAspect: true, memories: true, source: 'immich', v: 2 };
+  let st = {};
+  try { st = JSON.parse(localStorage.getItem('darkroom-settings') || '{}') || {}; } catch { /* defaults */ }
+  if ((st.v || 1) < 2) { // older versions: three views, and Darkroom's own preview as the default
+    if (st.libView === 'justified') Object.assign(st, { libView: 'grid', libAspect: true });
+    else if (st.libView === 'grid') st.libAspect = false;
+    delete st.source;
+    st.v = 2;
+  }
+  Object.assign(d, st);
   if (localStorage.getItem('darkroom-q')) d.quality = +localStorage.getItem('darkroom-q');
   if (localStorage.getItem('darkroom-fmt')) d.format = localStorage.getItem('darkroom-fmt');
   if (localStorage.getItem('darkroom-stack')) d.stack = localStorage.getItem('darkroom-stack') !== '0';
@@ -2680,31 +2690,33 @@ function openSettings() {
     h('option', { value: '1024' }, 'Klein – 1024 px (am schnellsten)'));
   pv.value = settings.preview;
   const src = h('select', { id: 'set-source' },
-    h('option', { value: 'darkroom' }, 'Darkroom – aus dem Original (genau)'),
-    h('option', { value: 'immich' }, 'Immich-Vorschau – sofort bearbeitbar (schneller)'));
-  src.value = settings.source || 'darkroom';
+    h('option', { value: 'immich' }, 'Immich-Vorschau – sofort bearbeitbar (schneller)'),
+    h('option', { value: 'darkroom' }, 'Darkroom – aus dem Original (genau)'));
+  src.value = settings.source || 'immich';
   const as = h('input', { type: 'checkbox', checked: settings.autosave });
   const lv = h('select', { id: 'set-libview' },
     h('option', { value: 'timeline' }, 'Zeitachse (nach Tag, wie Immich)'),
-    h('option', { value: 'justified' }, 'Raster im Seitenverhältnis'),
-    h('option', { value: 'grid' }, 'Raster (quadratisch)'));
-  lv.value = settings.libView;
+    h('option', { value: 'grid' }, 'Raster'));
+  lv.value = settings.libView === 'timeline' ? 'timeline' : 'grid';
+  const asp = h('input', { type: 'checkbox', id: 'set-aspect', checked: settings.libAspect !== false });
   const mem = h('input', { type: 'checkbox', id: 'set-memories', checked: settings.memories !== false });
   const apply = () => {
-    const before = [settings.libView, settings.memories];
+    const before = [settings.libView, settings.memories, settings.libAspect];
     Object.assign(settings, { format: fmt.value, quality: +q.value, stack: st.checked, prefetch: pf.value, autosave: as.checked, preview: pv.value,
-      libView: lv.value, memories: mem.checked, source: src.value });
+      libView: lv.value, libAspect: asp.checked, memories: mem.checked, source: src.value });
     ql.textContent = q.value; syncQ(); storeSettings();
-    if (before[0] !== settings.libView) relayGrid();
+    if (before[0] !== settings.libView || before[2] !== settings.libAspect) relayGrid();
     if (before[1] !== settings.memories) renderMemories();
   };
-  [fmt, q, st, lo, pf, as, pv, lv, mem, src].forEach((x) => x.addEventListener(x === q ? 'input' : 'change', apply));
+  [fmt, q, st, lo, pf, as, pv, lv, asp, mem, src].forEach((x) => x.addEventListener(x === q ? 'input' : 'change', apply));
   syncQ();
   modal([
     h('h3', {}, 'Einstellungen'),
     h('div', { class: 'settings' },
       h('h4', {}, 'Bibliothek'),
       h('div', { class: 'field' }, h('span', {}, 'Ansicht'), lv),
+      h('label', { class: 'check autosave' }, asp, h('span', {}, h('b', {}, 'Fotos im echten Seitenverhältnis'), h('br'),
+        h('span', { class: 'muted' }, 'Kacheln in Zeilen, nichts wird abgeschnitten. Aus: gleich große, quadratische Kacheln.'))),
       h('label', { class: 'check autosave' }, mem, h('span', {}, h('b', {}, 'Rückblick „Vor … Jahren“ anzeigen'), h('br'),
         h('span', { class: 'muted' }, 'Fotos, die an diesem Tag in früheren Jahren entstanden sind – oben in „Alle Fotos“, einklappbar.'))),
       h('h4', {}, 'Speichern'),

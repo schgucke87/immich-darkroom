@@ -64,20 +64,31 @@ async function run(viewport, mobile) {
   ok(!!(await page.$('#grid.justified')), 'search results without day groups, in the aspect ratio');
   await page.fill('#search', '');
   await page.waitForSelector('#grid.timeline .day');
-  // third view: rows in the aspect ratio, no days
+  // grid view, aspect ratio (default): rows without days
   await page.evaluate(() => document.querySelector('#btn-settings').click());
-  await page.selectOption('#set-libview', 'justified');
+  ok((await page.$$eval('#set-libview option', (o) => o.map((x) => x.value))).join() === 'timeline,grid', 'two views to choose from');
+  ok(await page.isChecked('#set-aspect'), 'aspect ratio on by default');
+  await page.selectOption('#set-libview', 'grid');
   await page.waitForSelector('#grid.justified > .cell');
-  ok(!(await page.$('#grid .day')) && (await page.$$('#grid > .cell')).length === 3, 'justified grid without days');
+  ok(!(await page.$('#grid .day')) && (await page.$$('#grid > .cell')).length === 3, 'grid without days, in rows');
   await page.waitForFunction(() => [...document.querySelectorAll('#grid .cell img')].every((i) => i.complete));
   await page.waitForTimeout(200);
   const js = await page.$$eval('#grid .cell', (cs) => cs.map((c) => { const r = c.getBoundingClientRect(); const i = c.querySelector('img'); return [r.width / r.height, i.naturalWidth / i.naturalHeight]; }));
-  ok(js.every(([a, b]) => Math.abs(a / b - 1) < 0.15), 'justified cells in the photo aspect ratio');
+  ok(js.every(([a, b]) => Math.abs(a / b - 1) < 0.15), 'grid cells in the photo aspect ratio');
   // square grid
+  await page.uncheck('#set-aspect');
+  await page.waitForSelector('#grid.square > .cell');
+  const sq = await page.$$eval('#grid .cell', (cs) => cs.map((c) => { const r = c.getBoundingClientRect(); return r.width / r.height; }));
+  ok(!(await page.$('#grid.timeline')) && sq.length === 3 && sq.every((x) => Math.abs(x - 1) < 0.02), 'square grid ' + JSON.stringify(sq));
+  // timeline with square tiles
+  await page.selectOption('#set-libview', 'timeline');
+  await page.waitForSelector('#grid.timeline.square .day .cell');
+  const tq = await page.$$eval('#grid .cell', (cs) => cs.map((c) => { const r = c.getBoundingClientRect(); return r.width / r.height; }));
+  ok(tq.length === 3 && tq.every((x) => Math.abs(x - 1) < 0.02), 'timeline with square tiles ' + JSON.stringify(tq));
   await page.selectOption('#set-libview', 'grid');
   await page.uncheck('#set-memories');
   await page.locator('.modal .actions button', { hasText: 'Fertig' }).click();
-  ok(!(await page.$('#grid.timeline')) && (await page.$$('#grid > .cell')).length === 3, 'back to the square grid');
+  ok(await page.evaluate(() => { const s = JSON.parse(localStorage.getItem('darkroom-settings')); return s.libView === 'grid' && s.libAspect === false; }), 'stored');
   ok(await page.$eval('#memories', (m) => m.classList.contains('hidden')), 'memories can be turned off');
   await ctx.close();
 }
@@ -139,5 +150,19 @@ await run({ width: 1400, height: 900 }, false);
 await run({ width: 390, height: 844 }, true);
 await albumsAndNav({ width: 1400, height: 900 }, false);
 await albumsAndNav({ width: 390, height: 844 }, true);
+// settings from older versions: three views and Darkroom's preview as the default
+for (const [old, want] of [[{ libView: 'justified', source: 'darkroom' }, ['grid', true]], [{ libView: 'grid' }, ['grid', false]], [{ libView: 'timeline' }, ['timeline', true]], [null, ['timeline', true]]]) {
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  if (old) await page.addInitScript((o) => { if (!sessionStorage.getItem('x')) { sessionStorage.setItem('x', '1'); localStorage.setItem('darkroom-settings', JSON.stringify(o)); } }, old);
+  await page.goto(base + '/');
+  await page.waitForSelector('#grid .cell');
+  await page.evaluate(() => document.querySelector('#btn-settings').click());
+  const got = [await page.inputValue('#set-libview'), await page.isChecked('#set-aspect'), await page.inputValue('#set-source')];
+  ok(got[0] === want[0] && got[1] === want[1] && got[2] === 'immich', `settings ${JSON.stringify(old)} -> ${JSON.stringify(got)}`);
+  const cls = await page.$eval('#grid', (g) => g.className);
+  ok(cls.includes(want[0] === 'timeline' ? 'timeline' : (want[1] ? 'justified' : 'square')), 'grid class ' + cls);
+  await ctx.close();
+}
 ok(!errs.length, 'no errors ' + JSON.stringify(errs));
 await browser.close();

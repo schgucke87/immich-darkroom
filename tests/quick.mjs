@@ -18,7 +18,7 @@ const diff = (a, b) => a.reduce((s, v, i) => s + Math.abs(v - b[i]), 0) / a.leng
 async function session(source) {
   const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
   page.on('pageerror', (e) => errs.push(e.message));
-  await page.addInitScript((src) => localStorage.setItem('darkroom-settings', JSON.stringify({ source: src, prefetch: 'off' })), source);
+  await page.addInitScript((src) => localStorage.setItem('darkroom-settings', JSON.stringify({ source: src, prefetch: 'off', v: 2 })), source);
   const reqs = [];
   page.on('request', (r) => reqs.push(r.url().replace(base, '')));
   const pixels = () => page.evaluate(() => {

@@ -626,6 +626,12 @@ body.mobile #albums { display: none !important; }
 .timeline .cell, .justified .cell { height: auto; aspect-ratio: var(--ar, 1); }
 .day-cells, .grid.justified { align-items: flex-start; }
 .m-nav-btn.active { background: transparent; border-color: transparent; }
+/* timeline with square tiles: the days hold the usual grid */
+.grid.timeline.square .day-cells { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
+body.mobile .grid.timeline.square .day-cells { grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 2px; }
+.grid.timeline.square .day-cells::after { display: none; }
+.grid.timeline.square .cell { aspect-ratio: 1; height: auto; border-radius: 4px; }
+body.mobile .grid.timeline.square .cell { border-radius: 2px; }
 
 /* ---- editing Immich's preview while the RAW is developed */
 .quick-badge { position: absolute; left: 12px; top: 12px; z-index: 6; display: flex; align-items: center; gap: 8px; padding: 5px 10px; border-radius: 14px; background: rgba(0,0,0,.6); color: #ddd; font-size: 12px; pointer-events: none; }

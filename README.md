@@ -58,8 +58,10 @@ Sie greift über die Immich-API auf deine Bibliothek zu. Das **Original bleibt i
   - *Zeitachse* (Standard) wie in Immich – nach Monat und Tag gruppiert, die Fotos in ihrem
     Seitenverhältnis in Zeilen. Der Kreis neben einem Tag wählt alle Fotos dieses Tages aus
     (z. B. für HDR, Bewerten, Export).
-  - *Raster im Seitenverhältnis* – dieselben Zeilen, ohne Tagesgruppen.
-  - *Raster (quadratisch)* – gleich große, beschnittene Kacheln.
+  - *Raster* – alle Fotos ohne Tagesgruppen.
+
+  Der Haken *Fotos im echten Seitenverhältnis* (Standard: an) gilt für beide Ansichten: an zeigt
+  die Fotos unbeschnitten in Zeilen, aus gleich große, quadratische Kacheln.
 
   Suchergebnisse sind nach Relevanz sortiert und erscheinen deshalb ohne Tagesgruppen.
 - **Alben** als eigener Bereich (oben „Alben“, auf dem Handy unten): Kacheln mit Titelbild,
@@ -163,7 +165,7 @@ kann die geschätzte Tiefe ungenau sein – dann hilft ein größerer Fokusberei
 
 - **Sofort ein Bild:** Beim Öffnen erscheint sofort Immichs fertige Vorschau, bis die bearbeitbare
   Version da ist.
-- **Bearbeiten mit Immich-Vorschau** (⚙ Einstellungen → „Bearbeiten mit“): Statt auf die
+- **Bearbeiten mit Immich-Vorschau** (Standard; ⚙ Einstellungen → „Bearbeiten mit“): Statt auf die
   Vorschau aus dem Original zu warten, wird Immichs fertiges Vorschaubild (ca. 1440 px) direkt im
   Browser bearbeitbar gemacht – das Foto ist sofort da, und der Server muss nichts entwickeln oder
   übertragen. Gleichzeitig lädt der Server im Hintergrund das Original, damit die 1:1-Ansicht
