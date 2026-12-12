@@ -33,15 +33,16 @@
     <button id="btn-undo" class="icon-btn" title="Rückgängig (Strg+Z)" aria-label="Rückgängig"><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 010 12h-3"/></svg></button>
     <button id="btn-redo" class="icon-btn" title="Wiederholen (Strg+Umschalt+Z)" aria-label="Wiederholen"><svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 000 12h3"/></svg></button>
     <span class="sep d-only"></span>
-    <button id="btn-crop" class="tool-btn d-only" title="Zuschneiden & Ausrichten (R)">⛶ Zuschneiden</button>
-    <button id="btn-masks" class="tool-btn d-only" title="Masken (M)">◎ Masken</button>
-    <button id="btn-heal" class="tool-btn d-only" title="Reparieren (Q)">✚ Reparieren</button>
-    <button id="btn-before" class="tool-btn" title="Vorher/Nachher (\) – auf dem Handy: Bild gedrückt halten" aria-label="Vorher/Nachher"><span class="d-only">◐ Vorher</span><svg class="m-only" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/><path d="M12 4h7a2 2 0 012 2v12a2 2 0 01-2 2h-7z" class="fill"/></svg></button>
+    <button id="btn-crop" class="tool-btn d-only" title="Zuschneiden & Ausrichten (R)">⛶<span class="bt"> Zuschneiden</span></button>
+    <button id="btn-masks" class="tool-btn d-only" title="Masken (M)">◎<span class="bt"> Masken</span></button>
+    <button id="btn-heal" class="tool-btn d-only" title="Reparieren (Q)">✚<span class="bt"> Reparieren</span></button>
+    <button id="btn-before" class="tool-btn" title="Vorher/Nachher (\) – auf dem Handy: Bild gedrückt halten" aria-label="Vorher/Nachher"><span class="d-only">◐<span class="bt"> Vorher</span></span><svg class="m-only" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/><path d="M12 4h7a2 2 0 012 2v12a2 2 0 01-2 2h-7z" class="fill"/></svg></button>
     <span class="sep d-only"></span>
     <button id="btn-fit" class="d-only" title="Einpassen (Z)">Einpassen</button>
     <button id="btn-100" class="d-only" title="100 % (Z)">1:1</button>
     <span id="zoom-label" class="muted d-only"></span>
     <span class="sep d-only"></span>
+    <button id="btn-discard" class="tool-btn hidden" title="Ungespeicherte Änderungen verwerfen – zurück zum gespeicherten Stand (rückgängig machbar)" aria-label="Änderungen verwerfen"><span class="d-only">✕ Verwerfen</span><svg class="m-only" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9l6 6M15 9l-6 6"/></svg></button>
     <div class="split" id="save-split">
       <button id="btn-save" class="primary" title="In Immich speichern (Strg+S)"><span class="lbl">Speichern</span></button>
       <button id="btn-save-more" class="primary caret" title="Weitere Speicheroptionen" aria-label="Weitere Speicheroptionen" aria-haspopup="menu"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>

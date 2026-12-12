@@ -893,12 +893,18 @@ async function openSync(ids) {
 // ---------------------------------------------------------------- background saves
 const jobs = {
   state: null, timer: null, seq: -1, announced: 0,
-  pendingFor(id) { return !!this.state && (this.state.running === id || this.state.queue.includes(id)); },
-  async add(ids) {
+  sending: new Map(), // photo -> number of saves on their way to the server (not in state yet)
+  pendingFor(id) { return this.sending.has(id) || (!!this.state && (this.state.running === id || this.state.queue.includes(id))); },
+  /** mark at once, before the draft and the job reach the server: reopening the
+   *  photo meanwhile must wait instead of loading the old draft */
+  hold(ids) { ids.forEach((i) => this.sending.set(i, (this.sending.get(i) || 0) + 1)); },
+  release(ids) { ids.forEach((i) => { const n = (this.sending.get(i) || 1) - 1; if (n > 0) this.sending.set(i, n); else this.sending.delete(i); }); },
+  async add(ids, held = false) {
     try {
       this.state = await api('/api/batch', { method: 'POST', json: { ids, format: settings.format, quality: settings.quality, stack: settings.stack } });
       this.render(); this.poll();
     } catch (e) { toast('Speichern fehlgeschlagen: ' + e.message, { error: true }); }
+    finally { if (held) this.release(ids); }
   },
   poll() {
     clearTimeout(this.timer);
@@ -1029,6 +1035,16 @@ async function openAsset(id) {
     } else if (wanted) { recipe = wanted.recipe; S.target = wanted.editId; note = `${wanted.name} geladen.`; }
     else if (info.saved) { recipe = info.saved; note = vs.length > 1 ? `${targetVersion()?.name || 'Bearbeitung'} geladen (${vs.length} Versionen).` : 'Gespeicherte Bearbeitung geladen.'; }
     S.recipe = mergeRecipe(recipe, S.mode);
+    if (info.draft) {
+      const key = JSON.stringify(S.recipe);
+      const same = vs.find((v) => v.editId === S.target && JSON.stringify(mergeRecipe(v.recipe, S.mode)) === key)
+        || (!S.target && [...vs].reverse().find((v) => JSON.stringify(mergeRecipe(v.recipe, S.mode)) === key));
+      if (same) { // e.g. reopened while the draft was being saved: nothing unsaved
+        S.target = same.editId; info.draft = null; recipe = same.recipe;
+        note = `${same.name} geladen.`;
+        api(`/api/draft/${id}`, { method: 'PUT', json: { recipe: null } }).then(() => markDrafts([id], false)).catch(() => {});
+      }
+    }
     S.history = []; S.hIndex = -1;
     rememberCrop();
     pushHistory(recipe ? (info.draft ? 'Entwurf' : targetVersion()?.name || 'Gespeicherte Bearbeitung') : 'Geöffnet');
@@ -1138,7 +1154,9 @@ function renderVersions() {
   for (const v of [...vs].reverse()) {
     const li = h('li', { class: v.editId === S.target ? 'current' : '', title: 'Diese Version bearbeiten' },
       h('span', {}, v.name, h('span', { class: 'muted' }, ` · ${fmtDate(v.savedAt)}${v.stacked === false ? ' · eigenständig' : ''}`)),
-      S.status?.publicUrl ? h('a', { class: 'x', href: `${S.status.publicUrl}/photos/${v.editId}`, target: '_blank', rel: 'noopener', title: 'In Immich öffnen', onclick: (e) => e.stopPropagation() }, '↗') : null);
+      h('span', { class: 'v-acts' },
+        S.status?.publicUrl ? h('a', { class: 'x', href: `${S.status.publicUrl}/photos/${v.editId}`, target: '_blank', rel: 'noopener', title: 'In Immich öffnen', onclick: (e) => e.stopPropagation() }, '↗') : null,
+        h('button', { class: 'v-del', title: `${v.name} löschen`, 'aria-label': `${v.name} löschen`, onclick: (e) => { e.stopPropagation(); deleteVersion(v); } }, '🗑')));
     li.addEventListener('click', () => pick(v));
     ul.append(li);
   }
@@ -1146,6 +1164,38 @@ function renderVersions() {
   fresh.addEventListener('click', () => pick(null));
   ul.append(fresh);
   updateSaveInfo();
+}
+
+/** delete a saved version (its file goes to Immich's trash) */
+async function deleteVersion(v) {
+  const id = S.id;
+  if (!id || S.saving || jobs.pendingFor(id)) { toast('Bitte warten, bis das Speichern fertig ist.'); return; }
+  if (!confirm(`${v.name} löschen?\n\nDie Datei kommt in den Papierkorb von Immich und lässt sich dort wiederherstellen. Das Original bleibt unverändert.`)) return;
+  try {
+    const res = await api(`/api/version/${id}/${v.editId}`, { method: 'DELETE' });
+    S.lib.stale = true;
+    pre.delete(id);
+    if (S.id !== id) return;
+    const wasTarget = S.target === v.editId;
+    const dirty = wasTarget && JSON.stringify(S.recipe) !== JSON.stringify(mergeRecipe(v.recipe, S.mode));
+    S.info.versions = res.versions; S.info.editId = res.editId;
+    if (wasTarget) {
+      if (dirty) S.target = null; // keep the changes: they become a new version
+      else {
+        const nv = res.versions.find((x) => x.editId === res.editId);
+        S.target = nv ? nv.editId : null;
+        S.recipe = nv ? mergeRecipe(nv.recipe, S.mode) : defaultRecipe(S.mode);
+        rememberCrop();
+        pushHistory(nv ? `${nv.name} geladen` : 'Original');
+        refreshControls(); layout(); draw();
+      }
+      saveDraftSoon();
+    }
+    renderVersions();
+    toast(`${v.name} gelöscht – in Immichs Papierkorb wiederherstellbar.${res.warnings?.length ? '<br>Hinweise: ' + res.warnings.join('; ') : ''}`, { html: true, ms: 6000 });
+  } catch (e) {
+    toast('Löschen fehlgeschlagen: ' + e.message, { error: true });
+  }
 }
 
 function stageMsg(html) {
@@ -1563,7 +1613,7 @@ $('#btn-fit').addEventListener('click', () => setZoom('fit'));
 $('#btn-100').addEventListener('click', () => setZoom(1 / (window.devicePixelRatio || 1)));
 
 // ====================================================================== recipe changes / history
-function onChange() { angleWatcher(); draw(); updateAutoButtons(); }
+function onChange() { angleWatcher(); draw(); updateAutoButtons(); updateDiscard(); }
 const GEO_LABELS = new Set(['Winkel', 'Vertikal', 'Horizontal', 'Drehen', 'Seitenverhältnis', 'Skalieren', 'X-Versatz', 'Y-Versatz', 'Upright']);
 function rememberCrop() {
   if (S.recipe) { angleWatcher.baseCrop = S.recipe.geometry.crop.slice(); angleWatcher.baseFor = S.id; }
@@ -1604,6 +1654,7 @@ function renderHistory() {
     li.addEventListener('click', () => gotoHistory(i));
     ul.prepend(li);
   });
+  updateDiscard();
   $('#btn-undo').disabled = S.hIndex <= 0;
   $('#btn-redo').disabled = S.hIndex >= S.history.length - 1;
   updateAutoButtons();
@@ -1634,7 +1685,8 @@ function leaveAsset() {
   const done = saveDraftNow();
   if (dirty && settings.autosave) {
     S.reload = id; // reopen fresh after the background save
-    done.then(() => jobs.add([id]));
+    jobs.hold([id]);
+    done.then(() => jobs.add([id], true));
   }
 }
 
@@ -2666,6 +2718,27 @@ function pasteSettings() {
 }
 $('#btn-copy').addEventListener('click', copySettings);
 $('#btn-paste').addEventListener('click', pasteSettings);
+/** "Verwerfen": back to the saved state (the version being edited, or the
+ *  unedited photo) - nothing is left to save; undo brings the changes back */
+function updateDiscard() {
+  const b = $('#btn-discard');
+  b.classList.toggle('hidden', !S.recipe || !S.px || S.view !== 'develop' || isUnchanged());
+}
+function discardChanges() {
+  if (!S.recipe || isUnchanged()) return;
+  const v = targetVersion();
+  S.recipe = v ? mergeRecipe(v.recipe, S.mode) : defaultRecipe(S.mode);
+  if (S.tool === 'crop') setTool(null);
+  rememberCrop();
+  if (S.maskSel >= (S.recipe.masks || []).length) S.maskSel = -1;
+  if (S.spotSel >= (S.recipe.spots || []).length) S.spotSel = -1;
+  local.renderMasks(); local.renderSpots();
+  pushHistory('Änderungen verworfen');
+  refreshControls(); layout(); draw();
+  saveDraftNow(); // unchanged -> the draft is removed, nothing gets saved
+  toast(`Änderungen verworfen${v ? ` – ${v.name} wie gespeichert` : ''}. Rückgängig mit ↶.`);
+}
+$('#btn-discard').addEventListener('click', discardChanges);
 $('#btn-reset').addEventListener('click', () => {
   if (!S.recipe) return;
   S.recipe = defaultRecipe(S.mode);

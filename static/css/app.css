@@ -335,6 +335,12 @@ body.mobile[data-view=develop] #btn-install { display: none; }
 /* ---------- versions / save mode ---------- */
 #versions li .muted { font-size: 11px; }
 #versions li a.x { text-decoration: none; color: var(--accent2); }
+#versions li { display: flex; align-items: center; gap: 6px; }
+#versions li > span:first-child { flex: 1; min-width: 0; }
+#versions .v-acts { display: flex; align-items: center; gap: 2px; flex: none; }
+#versions .v-del { background: none; border: 0; padding: 2px 5px; font-size: 13px; line-height: 1; opacity: .45; filter: grayscale(1); cursor: pointer; }
+#versions li:hover .v-del, #versions .v-del:focus-visible { opacity: 1; filter: none; }
+body.mobile #versions .v-del, .coarse #versions .v-del { opacity: .8; padding: 6px 8px; font-size: 16px; }
 .save-mode { display: flex; flex-direction: column; gap: 10px; border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; }
 .save-mode .muted { font-size: 12px; }
 
@@ -649,3 +655,31 @@ body.mobile .grid.timeline.square .cell { border-radius: 2px; }
 @keyframes depth-in { from { opacity: 0; } to { opacity: 1; } }
 #lb-info button { margin-top: 6px; }
 @media (prefers-reduced-motion: reduce) { .depth-sweep { animation: none; display: none; } }
+
+/* ---- discard unsaved changes (next to Speichern) */
+#btn-discard { margin-right: 6px; }
+body.mobile #btn-discard { width: 40px; height: 40px; padding: 0; margin: 0; background: transparent; border: none; display: inline-flex; align-items: center; justify-content: center; }
+body.mobile #btn-discard.hidden { display: none; }
+body.mobile #btn-discard svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+/* desktop top bar: the save buttons must always fit - the file name gives way
+   first, then the bar gets more compact on narrower windows */
+body:not(.mobile) .tools { min-width: 0; }
+body:not(.mobile) .tools > :not(.file-name) { flex: none; }
+body:not(.mobile) .file-name { flex: 0 1 auto; min-width: 0; }
+@media (max-width: 1700px) {
+  body:not(.mobile) #topbar { gap: 10px; }
+  body:not(.mobile) .tools { gap: 4px; }
+  body:not(.mobile) .tools .tool-btn, body:not(.mobile) #btn-fit, body:not(.mobile) #btn-100 { padding-left: 8px; padding-right: 8px; }
+  body:not(.mobile) #zoom-label { display: none; }
+  body:not(.mobile) .tools .bt { display: none; } /* icons only, the title says what they do */
+}
+@media (max-width: 1320px) { body:not(.mobile) .brand-text, body:not(.mobile) #btn-fit, body:not(.mobile) #btn-100 { display: none; } }
+@media (max-width: 1160px) { body:not(.mobile) #rating { display: none !important; } }
+/* very narrow phones: compact top bar so that Speichern stays visible */
+@media (max-width: 380px) {
+  body.mobile #topbar { gap: 2px; padding-left: 4px; padding-right: 4px; }
+  body.mobile .tools { gap: 0; }
+  body.mobile #topbar .tools .icon-btn, body.mobile #btn-before, body.mobile #btn-discard, body.mobile #m-back { width: 32px; min-width: 32px; }
+  body.mobile .split #btn-save { padding: 7px 8px 7px 11px; margin-left: 2px; font-size: 14px; }
+  body.mobile .split .caret { padding: 0 6px 0 5px; }
+}

@@ -824,6 +824,68 @@ def _vname(v: dict) -> str:
     return f"Version {v.get('n') or 1}"
 
 
+def _recipe_key(r: dict | None) -> str:
+    return json.dumps(E.merge_recipe(r, "raw"), sort_keys=True)
+
+
+def _same_recipe_version(recipe: dict, versions: list[dict]) -> dict | None:
+    """the saved version with exactly these settings, if any"""
+    k = _recipe_key(recipe)
+    return next((v for v in versions if v and v.get("recipe") and _recipe_key(v["recipe"]) == k), None)
+
+
+@app.delete("/api/version/{asset_id}/{edit_id}")
+async def delete_version(asset_id: str, edit_id: str):
+    """Delete a saved version: its file goes to Immich's trash (restorable there),
+    the stack and the version list are updated. The original is never touched."""
+    async with _export_locks.setdefault(asset_id, asyncio.Lock()):
+        meta = await immich.get_metadata(asset_id, META_KEY) or {}
+        versions = await _live_versions(meta) if meta else []
+        v = next((x for x in versions if x["editId"] == edit_id), None)
+        if not v or edit_id == asset_id:
+            raise HTTPException(404, "Version nicht gefunden")
+        warnings = []
+
+        async def step(name, coro):
+            try:
+                return await coro
+            except Exception as e:  # keep going, report
+                log.warning("%s failed: %s", name, e)
+                warnings.append(f"{name}: {e}")
+
+        rest = [x for x in versions if x["editId"] != edit_id]
+        # stack: rebuild it without the version (newest stacked version on top)
+        a = await step("asset read", immich.asset(asset_id)) or {}
+        stack = a.get("stack")
+        if stack and stack.get("id"):
+            st = await step("stack read", immich.stack(stack["id"]))
+            if st:
+                live = [m["id"] for m in st.get("assets", []) if m["id"] != edit_id and not m.get("isTrashed")]
+                if len(live) < 2:
+                    await step("unstack", immich.delete_stack(stack["id"]))
+                elif st.get("primaryAssetId") == edit_id:
+                    stacked = sorted((x for x in rest if x.get("stacked", True) and x["editId"] in live),
+                                     key=lambda x: x.get("savedAt") or "", reverse=True)
+                    top = stacked[0]["editId"] if stacked else asset_id
+                    await step("stack", immich.create_stack([top] + [i for i in live if i != top]))
+                _stacks_changed()
+        await immich.trash([edit_id])
+        latest = max(rest, key=lambda x: x.get("savedAt") or "") if rest else None
+        new_meta = {**meta, "versions": rest,
+                    "editId": latest["editId"] if latest else None,
+                    "recipe": latest.get("recipe") if latest else None,
+                    "savedAt": latest.get("savedAt") if latest else None}
+        await step("metadata", immich.put_metadata(asset_id, META_KEY, new_meta))
+        d = read_draft(asset_id)
+        if d and d.get("editId") == edit_id:  # unsaved changes of that version: keep them as a new one
+            _draft_path(asset_id).write_text(json.dumps({**d, "editId": None}))
+        _edited_cache["ids"].discard(edit_id)
+        if not rest:
+            _edited_cache["ids"].discard(asset_id)
+        log.info("deleted %s of %s", _vname(v), asset_id)
+        return {"ok": True, "editId": new_meta["editId"], "versions": [{**x, "name": _vname(x)} for x in rest], "warnings": warnings}
+
+
 @app.get("/api/asset/{asset_id}")
 async def asset_info(asset_id: str):
     a = await immich.asset(asset_id)
@@ -1161,6 +1223,15 @@ class Batch:
         meta = await immich.get_metadata(oid, META_KEY) or {}
         vs = await _live_versions(meta) if meta else []
         cur = next((v for v in vs if v["editId"] == d.get("editId")), None)
+        # the same settings are saved already (e.g. the photo was reopened with a
+        # stale draft while it was being saved): nothing to do
+        same = _same_recipe_version(d["recipe"], [cur] if cur else vs)
+        if same:
+            log.info("background save %s: identical to %s, skipped", oid, _vname(same))
+            if read_draft(oid) == d:
+                _draft_path(oid).unlink(missing_ok=True)
+            self.saved.append(oid)
+            return
         body = {
             "recipe": d["recipe"],
             "format": job.get("format", "jpeg"),

@@ -207,7 +207,13 @@ waagerecht über eine Reglerzeile ziehen = Regler verstellen, in der Bibliothek 
   kannst währenddessen weiterarbeiten, auch die App schließen.
 - **Automatisch speichern** (⚙ Einstellungen → „Beim Weiterschalten automatisch speichern“): Beim
   Wechsel zum nächsten Foto wird das bearbeitete Foto im Hintergrund gespeichert. Unveränderte
-  Fotos werden nicht gespeichert; eine bestehende Version wird aktualisiert.
+  Fotos werden nicht gespeichert; eine bestehende Version wird aktualisiert. Springst du gleich
+  wieder zurück (z. B. mit der Zurück-Taste von Android), wartet das Foto, bis es gespeichert ist –
+  es entsteht keine zweite, identische Version (der Server prüft das zusätzlich).
+- **✕ Verwerfen** (neben „Speichern“, nur sichtbar bei ungespeicherten Änderungen): zurück zum
+  gespeicherten Stand – zur Version, die du bearbeitest, oder zum unbearbeiteten Foto. Der Entwurf
+  wird gelöscht, es wird nichts gespeichert, auch nicht automatisch. „↶ Rückgängig“ holt die
+  Änderungen zurück.
 - **Auswählen:** „Auswählen“ (oder Strg-/Umschalt-Klick, am Handy lange drücken) markiert mehrere
   Fotos. Danach: **Speichern** (nur die mit Entwurf) oder **Einstellungen übertragen…**
 - **Einstellungen übertragen** (Lightroom „Synchronisieren“): Vorlage ist das erste ausgewählte Foto,
@@ -249,7 +255,9 @@ Der Knopf **Speichern** hat einen kleinen Pfeil ▾ mit weiteren Möglichkeiten:
 Unter **Versionen** (links bzw. am Handy unter „Vorgaben“) wechselst du zwischen den Versionen;
 jede behält ihre eigenen Regler. „Neue Version vom Original“ beginnt bei den Standardwerten.
 Öffnest du in Darkroom eine gespeicherte Version direkt, wird das Original mit genau dieser
-Version geöffnet. Wird eine Version in Immich gelöscht, verschwindet sie auch aus der Liste.
+Version geöffnet. **🗑** neben einer Version löscht sie: die Datei kommt in den Papierkorb von
+Immich (dort wiederherstellbar), der Stapel wird ohne sie neu gebaut, das Original bleibt
+unverändert. Wird eine Version in Immich gelöscht, verschwindet sie ebenfalls aus der Liste.
 Alle Versionen liegen zusammen mit dem Original in einem Stapel; die zuletzt gespeicherte oben.
 
 **Nicht stapeln:** Beim Speichern kannst du statt „Mit dem Original stapeln“ auch „Als
@@ -470,7 +478,7 @@ Alben, `tests/flags.mjs` für Bewertungen und Clipping, `tests/optics.mjs` für 
 Export, `tests/merge.mjs` für HDR/Panorama (Testmaterial aus `tests/make_merge_set.py`) und
 `tests/denoise.mjs` fürs KI-Entrauschen – dafür reicht jedes ONNX-Modell mit Eingang N×3×256×256
 in `DENOISE_MODEL`; `tests/denoise_fallback.py` prüft den Wechsel auf den Prozessor bei einem
-GPU-Fehler – und `tests/timeline.mjs` für Zeitachse, Rückblick, Alben und Handy-Navigation, `tests/quick.mjs` fürs Bearbeiten mit der Immich-Vorschau, `tests/lensblur.mjs` für die Objektivunschärfe, die mit jedem ONNX-Modell
+GPU-Fehler – und `tests/timeline.mjs` für Zeitachse, Rückblick, Alben und Handy-Navigation, `tests/quick.mjs` fürs Bearbeiten mit der Immich-Vorschau, `tests/dupsave.mjs` für Zurückspringen beim Hintergrund-Speichern, Verwerfen und Versionen löschen, `tests/lensblur.mjs` für die Objektivunschärfe, die mit jedem ONNX-Modell
 N×3×H×W → N×H×W in `DEPTH_MODEL` läuft und Vorschau und Server-Ergebnis vergleicht).
 
 ## Grenzen / Ideen für später
