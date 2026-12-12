@@ -134,7 +134,7 @@ async function albumsAndNav(viewport, mobile) {
     // open a photo: navigation hides, back shows it again
     await page.click('#grid .cell >> nth=0');
     await page.waitForFunction(() => document.body.dataset.view === 'viewer');
-    ok(await page.isHidden('#m-nav'), 'mobile: no navigation in the viewer');
+    ok(await page.isVisible('#m-nav'), 'mobile: navigation stays in the viewer');
     await page.click('#btn-view-edit');
     await page.waitForFunction(() => window.__darkroom.px);
     ok(await page.isHidden('#m-nav'), 'mobile: no navigation while developing');

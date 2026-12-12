@@ -621,16 +621,16 @@ body:not(.mobile) #coll-album { display: none; }
 /* ---- mobile: bottom navigation (like the Immich app) */
 .m-nav { display: none; }
 body.mobile .m-nav { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; height: calc(58px + env(safe-area-inset-bottom)); padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); background: var(--bar); border-top: 1px solid var(--line); }
-body.mobile[data-view=develop] .m-nav, body.mobile[data-view=viewer] .m-nav { display: none; }
+body.mobile[data-view=develop] .m-nav { display: none; }
 .m-nav-btn { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; background: transparent; border: 0; border-radius: 0; color: var(--muted); font-size: 11px; padding: 6px 0 4px; }
 .m-nav-btn svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; padding: 3px 14px; box-sizing: content-box; border-radius: 14px; transition: background .15s; }
 .m-nav-btn.active { color: var(--accent2); }
 .m-nav-btn.active svg { background: var(--sel); }
 body.mobile .modes { display: none; }
-body.mobile:not([data-view=develop]):not([data-view=viewer]) main { height: calc(100dvh - 50px - env(safe-area-inset-top) - 58px - env(safe-area-inset-bottom)); }
+body.mobile:not([data-view=develop]) main { height: calc(100dvh - 50px - env(safe-area-inset-top) - 58px - env(safe-area-inset-bottom)); }
 body.mobile:not([data-view=develop]) .grid-wrap { padding-bottom: 2px; }
 body.mobile:not([data-view=develop]) .sel-bar { bottom: calc(66px + env(safe-area-inset-bottom)); }
-body.mobile:not([data-view=develop]):not([data-view=viewer]) .toast { bottom: calc(76px + env(safe-area-inset-bottom)); }
+body.mobile:not([data-view=develop]) .toast { bottom: calc(76px + env(safe-area-inset-bottom)); }
 body.mobile #albums { display: none !important; }
 /* justified rows: every cell grows in proportion to its aspect ratio, so all
    cells of a row end up the same height and nothing is cropped */

@@ -100,6 +100,15 @@ function route() {
   const t = location.hash.match(/^#\/tools(?:\/([\w-]+))?/);
   const vw = location.hash.match(/^#\/view\/([0-9a-f-]+)/i);
   const al = location.hash.match(/^#\/album\/([\w-]+)/);
+  const dm = location.hash.match(/^#\/day\/(\d{4}-\d\d-\d\d)/);
+  if (dm) {
+    if (S.lib.albumId) { S.lib.albumId = null; renderAlbumChip(); $$('#collections li, #albums li').forEach((x) => x.classList.toggle('active', x.dataset.coll === 'all')); }
+    if (S.lib.filters.day !== dm[1]) { setFilters({ day: dm[1] }); renderFilterPanel(); $('#grid-wrap').scrollTop = 0; }
+    showView('library');
+    return;
+  }
+  // leaving a memory's day (back gesture, "Fotos"): all photos again
+  if (!m && !vw && !t && S.lib.filters.day) { const f = { ...S.lib.filters }; delete f.day; setFilters(f); renderFilterPanel(); }
   if (al) {
     if (S.lib.albumId !== al[1]) selectCollection({ albumId: al[1] }, $(`#albums li[data-album="${al[1]}"]`) || $('#coll-album'));
     showView('library');
@@ -140,9 +149,12 @@ function showView(v) {
 $$('.mode-btn, .m-nav-btn').forEach((b) => b.addEventListener('click', () => {
   if (b.dataset.view === 'library') {
     if (S.view === 'library') $('#grid-wrap').scrollTo({ top: 0, behavior: 'smooth' }); // like Immich: tap again = back to the top
+    if (S.view === 'viewer' && S.vFromLib && libHash() === '#/') { history.back(); return; } // no extra history entry
     location.hash = '#/';
-  } else if (b.dataset.view === 'albums') location.hash = '#/albums';
-  else if (b.dataset.view === 'tools') location.hash = '#/tools';
+  } else if (b.dataset.view === 'albums') {
+    if (S.view === 'viewer' && S.vFromLib && S.lib.albumId) { history.back(); return; } // viewing a photo of an album: back to it
+    location.hash = '#/albums';
+  } else if (b.dataset.view === 'tools') location.hash = '#/tools';
   else if (S.view === 'viewer' && S.vid) editFromViewer();
   else if (S.id) location.hash = `#/edit/${S.id}`;
   else toast('Wähle zuerst ein Foto in der Bibliothek.');
@@ -202,7 +214,7 @@ function openAlbum(id) {
   location.hash = `#/album/${id}`; // own history entry: the back gesture returns to where the album was opened
 }
 /** the library view to go back to: the open album or all photos */
-const libHash = () => (S.lib.albumId ? `#/album/${S.lib.albumId}` : '#/');
+const libHash = () => (S.lib.albumId ? `#/album/${S.lib.albumId}` : S.lib.filters.day ? `#/day/${S.lib.filters.day}` : '#/');
 /** viewer -> library: step back in the history when we came from there (keeps album vs. photos, no extra entry) */
 function backToLibrary() {
   if (S.vFromLib) history.back();
@@ -349,7 +361,10 @@ async function renderMemories() {
   if (L.filters.day && !L.query) { // one day picked (from a memory): a way back
     const d = L.filters.day, n = +localDay().slice(0, 4) - +d.slice(0, 4);
     const back = h('button', { class: 'small' }, '← Zurück');
-    back.addEventListener('click', () => { const f = { ...S.lib.filters }; delete f.day; setFilters(f); renderFilterPanel(); });
+    back.addEventListener('click', () => {
+      if (S.dayPushed && /^#\/day\//.test(location.hash)) history.back(); // same as the back gesture
+      else location.hash = '#/';
+    });
     box.innerHTML = '';
     box.classList.remove('hidden', 'collapsed');
     box.append(h('div', { class: 'mem-back' }, back, h('span', {}, `Fotos vom ${dayDate(d).toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })}`),
@@ -381,7 +396,7 @@ async function renderMemories() {
       h('img', { src: `/api/thumb/${m.cover}`, alt: '', loading: 'lazy' }),
       h('span', { class: 'mem-label' }, h('b', {}, m.years === 1 ? 'Vor 1 Jahr' : `Vor ${m.years} Jahren`),
         h('span', {}, `${m.day.slice(0, 4)} · ${m.count} ${m.count === 1 ? 'Foto' : 'Fotos'}`)));
-    card.addEventListener('click', () => { setFilters({ day: m.day }); renderFilterPanel(); $('#grid-wrap').scrollTop = 0; });
+    card.addEventListener('click', () => { S.dayPushed = true; location.hash = `#/day/${m.day}`; });
     return card;
   }));
   box.append(head, row);

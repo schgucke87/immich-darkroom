@@ -125,6 +125,57 @@ const cellBox = (page) => page.$eval('#grid .cell', (c) => { const r = c.getBoun
   await ctx.close();
 }
 
+// ---------------------------------------------------------------- phone: memories and the viewer's bottom bar
+{
+  const ctx = await browser.newContext({ ...devices['Pixel 7'] });
+  const page = await ctx.newPage();
+  watch(page);
+  await page.clock.setFixedTime(new Date('2026-05-02T10:00:00')); // mock photos: 1-3 May 2023 -> "Vor 3 Jahren"
+  await page.goto(base + '/');
+  await lib(page, 3);
+  await page.tap('#m-nav [data-view=albums]');
+  await page.waitForSelector('#album-grid .album-card');
+  await page.tap('#m-nav [data-view=library]');
+  await lib(page, 3);
+  await page.waitForSelector('#memories:not(.hidden) .mem-card');
+  await page.tap('.mem-card');
+  await lib(page, 1);
+  ok(await page.evaluate(() => location.hash === '#/day/2023-05-02'), 'memory: own route');
+  // a photo of that day, back with the arrow: still the day
+  await page.tap('#grid .cell');
+  await page.waitForFunction(() => document.body.dataset.view === 'viewer');
+  ok(await page.isVisible('#m-nav') && await page.$eval('#m-nav [data-view=library]', (b) => b.classList.contains('active')), 'viewer: bottom bar shown, Fotos active');
+  const nav = await page.locator('#m-nav').boundingBox(), st = await page.locator('#v-stage').boundingBox();
+  ok(st.y + st.height <= nav.y + 1, 'viewer: photo area ends above the bottom bar');
+  await page.screenshot({ path: `${out}/viewer_nav_phone.png` });
+  await page.tap('#m-back');
+  await lib(page, 1);
+  ok(await page.evaluate(() => location.hash === '#/day/2023-05-02'), 'viewer -> back arrow: the memory day again');
+  await page.goBack();
+  await lib(page, 3);
+  ok(await page.evaluate(() => location.hash === '#/' && !window.__darkroom.lib.filters.day), 'back gesture from a memory: all photos, not the albums');
+  ok(await page.$eval('#m-nav [data-view=library]', (b) => b.classList.contains('active')), 'Fotos tab active');
+  // viewer -> "Fotos" in the bottom bar
+  await page.tap('#grid .cell >> nth=1');
+  await page.waitForFunction(() => document.body.dataset.view === 'viewer');
+  const h0 = await page.evaluate(() => history.length);
+  await page.tap('#m-nav [data-view=library]');
+  await lib(page, 3);
+  ok(await page.evaluate((n) => location.hash === '#/' && history.length === n, h0), 'viewer: "Fotos" goes back to the overview');
+  // viewer of an album photo -> "Alben" = the album
+  await page.tap('#m-nav [data-view=albums]');
+  await page.waitForSelector('#album-grid .album-card');
+  await page.tap('.album-card');
+  await lib(page, 1);
+  await page.tap('#grid .cell');
+  await page.waitForFunction(() => document.body.dataset.view === 'viewer');
+  ok(await page.$eval('#m-nav [data-view=albums]', (b) => b.classList.contains('active')), 'album photo: Alben tab active');
+  await page.tap('#m-nav [data-view=albums]');
+  await lib(page, 1);
+  ok(await page.evaluate(() => /^#\/album\//.test(location.hash)), 'viewer: "Alben" goes back to the album');
+  await ctx.close();
+}
+
 // ---------------------------------------------------------------- tablet (iPad): a tap opens the photo, a long press selects
 {
   const ctx = await browser.newContext({ ...devices['iPad (gen 7)'] });

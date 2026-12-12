@@ -93,10 +93,11 @@ Sie greift über die Immich-API auf deine Bibliothek zu. Das **Original bleibt i
   wurde – in die Alben-Übersicht oder zu „Alle Fotos“. Aus einem Foto des Albums geht es zurück
   ins Album.
 - **Auf dem Handy** liegt die Navigation unten wie in der Immich-App: *Fotos · Alben ·
-  Werkzeuge*. Beim Entwickeln wird sie ausgeblendet; „Fotos“ nochmals antippen springt nach oben.
+  Werkzeuge*. Sie bleibt auch beim Ansehen eines Fotos sichtbar („Fotos“ führt zurück zur Übersicht)
+  und wird nur beim Entwickeln ausgeblendet; „Fotos“ nochmals antippen springt nach oben.
 - **Rückblick „Vor … Jahren“:** oben in „Alle Fotos“ eine Karte pro Jahr mit Fotos von genau
   diesem Kalendertag (Ortszeit der Aufnahme). Ein Klick zeigt die Fotos jenes Tages mit allen
-  Werkzeugen, „← Zurück“ führt zurück. Mit ▾ einklappbar (bleibt gemerkt), in den
+  Werkzeugen, „← Zurück“ oder die Zurück-Geste führt zurück zu allen Fotos. Mit ▾ einklappbar (bleibt gemerkt), in den
   Einstellungen abschaltbar.
 
 ## Filter und Alben

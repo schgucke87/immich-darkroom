@@ -111,7 +111,7 @@ const shown = (page) => page.waitForFunction(() => document.body.dataset.view ==
   const order = await page.$$eval('#grid .cell', (cs) => cs.map((c) => c.dataset.id));
   await page.locator('#grid .cell').first().tap();
   await shown(page);
-  ok(await page.isHidden('#m-nav') && await page.isVisible('#btn-view-edit'), 'phone: viewer, no bottom navigation');
+  ok(await page.isVisible('#m-nav') && await page.isVisible('#btn-view-edit'), 'phone: viewer with the bottom navigation');
   // swipe to the next photo
   const box = await page.locator('#v-stage').boundingBox();
   const cdp = await ctx.newCDPSession(page);
