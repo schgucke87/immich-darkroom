@@ -762,3 +762,26 @@ body.mobile .exif-modal td:first-child { width: 42%; }
 .size-ctl svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; flex: none; }
 .size-ctl input[type=range] { width: 110px; margin: 0; }
 body.mobile .size-ctl input[type=range] { width: 84px; }
+
+/* ---- "Verwerfen" with an arrow: back to the original / a saved version */
+#discard-split { margin-right: 6px; align-items: stretch; }
+#discard-split.hidden { display: none; }
+#discard-split #btn-discard { margin-right: 0; border-radius: 4px 0 0 4px; }
+#discard-split .caret { background: var(--bg3); border: 1px solid var(--line); border-left: none; color: var(--fg); padding: 0 5px; gap: 2px; }
+#discard-split #btn-discard.hidden + .caret, #discard-split .caret.solo { border-left: 1px solid var(--line); border-radius: 4px; padding: 0 6px; }
+#discard-split .caret svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+#discard-split .caret .undo-ico { display: none; }
+#discard-split .caret.solo .undo-ico { display: block; }
+#discard-split .caret.hidden { display: none; }
+.menu button:disabled { opacity: .45; background: transparent; cursor: default; }
+.menu button.current { color: var(--accent2); }
+body.mobile #discard-split { margin-right: 0; }
+body.mobile #discard-split #btn-discard { border-radius: 0; }
+body.mobile #discard-split .caret, body.mobile #discard-split .caret.solo { background: transparent; border: none; padding: 0 2px; min-width: 0; }
+body.mobile #discard-split .caret svg { width: 14px; height: 14px; }
+body.mobile #discard-split .caret.solo .undo-ico { width: 20px; height: 20px; }
+
+/* ---- clipping toggle next to "Auto" in the tone section */
+.sub-acts { display: inline-flex; gap: 6px; }
+.sub-acts button { text-transform: none; letter-spacing: 0; }
+button.clip-btn.on { background: var(--sel); color: #fff; border-color: #ff5050; }

@@ -1204,6 +1204,18 @@ function updateSaveInfo() {
 }
 
 /** list of saved versions ("duplicates") of the open original */
+/** edit a saved version (v) or start again from the unedited original (v = null); undoable */
+function switchTarget(v, label) {
+  S.target = v ? v.editId : null;
+  S.recipe = v ? mergeRecipe(v.recipe, S.mode) : defaultRecipe(S.mode);
+  if (S.tool === 'crop') setTool(null);
+  rememberCrop();
+  if (S.maskSel >= (S.recipe.masks || []).length) S.maskSel = -1;
+  if (S.spotSel >= (S.recipe.spots || []).length) S.spotSel = -1;
+  local.renderMasks(); local.renderSpots();
+  pushHistory(label || (v ? `${v.name} geladen` : 'Neue Version'));
+  refreshControls(); layout(); draw(); renderVersions(); saveDraftSoon(); updateDiscard();
+}
 function renderVersions() {
   const ul = $('#versions');
   ul.innerHTML = '';
@@ -1216,11 +1228,7 @@ function renderVersions() {
   const pick = (v) => {
     if ((v?.editId ?? null) === S.target) return;
     if (dirty() && !confirm('Ungespeicherte Änderungen verwerfen?\n(Sie bleiben im Verlauf, bis du ein anderes Foto öffnest.)')) return;
-    S.target = v ? v.editId : null;
-    S.recipe = v ? mergeRecipe(v.recipe, S.mode) : defaultRecipe(S.mode);
-    rememberCrop();
-    pushHistory(v ? `${v.name} geladen` : 'Neue Version');
-    refreshControls(); layout(); draw(); renderVersions(); saveDraftSoon();
+    switchTarget(v);
   };
   for (const v of [...vs].reverse()) {
     const li = h('li', { class: v.editId === S.target ? 'current' : '', title: 'Diese Version bearbeiten' },
@@ -1235,6 +1243,7 @@ function renderVersions() {
   fresh.addEventListener('click', () => pick(null));
   ul.append(fresh);
   updateSaveInfo();
+  updateDiscard();
 }
 
 // ====================================================================== viewer
@@ -1797,6 +1806,7 @@ function drawHistogram() {
 function toggleClip(bits) {
   S.clip = (S.clip & bits) === bits ? S.clip & ~bits : S.clip | bits;
   $('#btn-clip')?.classList.toggle('active', !!S.clip);
+  $$('.clip-btn').forEach((b) => b.classList.toggle('on', !!S.clip));
   draw(); drawHistogram();
 }
 $('#btn-clip').addEventListener('click', () => toggleClip(3));
@@ -2394,7 +2404,10 @@ function buildPanels() {
     wbRow,
     M(slider('temp', 'Temperatur', -100, 100, 1, { track: 'linear-gradient(90deg,#3d6fe0,#bbb,#e6b63a)', hardMin: -200, hardMax: 200 }), 'color'),
     M(slider('tint', 'Tönung', -100, 100, 1, { track: 'linear-gradient(90deg,#3fbf50,#bbb,#d64fb0)', hardMin: -200, hardMax: 200 }), 'color'),
-    h('div', { class: 'sub', 'data-m': 'light' }, 'Tonwert', h('button', { class: 'small auto-btn', onclick: () => { if (autoTone() === 'undone') toast('Automatik zurückgenommen.', { ms: 1500 }); }, title: 'Automatische Tonwerte' }, 'Auto')),
+    h('div', { class: 'sub', 'data-m': 'light' }, 'Tonwert', h('span', { class: 'sub-acts' },
+      // clipping in the photo: also on the phone, where there is no histogram
+      h('button', { class: 'small clip-btn' + (S.clip ? ' on' : ''), onclick: () => toggleClip(3), title: 'Ausgefressene Lichter rot, abgesoffene Tiefen blau im Foto zeigen (J)' }, '◭ Clipping'),
+      h('button', { class: 'small auto-btn', onclick: () => { if (autoTone() === 'undone') toast('Automatik zurückgenommen.', { ms: 1500 }); }, title: 'Automatische Tonwerte' }, 'Auto'))),
     ...['exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks'].map((k, i) => M(slider(k, ['Belichtung', 'Kontrast', 'Lichter', 'Tiefen', 'Weiß', 'Schwarz'][i], k === 'exposure' ? -5 : -100, k === 'exposure' ? 5 : 100, k === 'exposure' ? 0.01 : 1), 'light')),
     h('div', { class: 'sub', 'data-m': 'effects' }, 'Präsenz'),
     M(slider('texture', 'Struktur', -100, 100), 'effects'),
@@ -3196,9 +3209,52 @@ $('#btn-paste').addEventListener('click', pasteSettings);
 /** "Verwerfen": back to the saved state (the version being edited, or the
  *  unedited photo) - nothing is left to save; undo brings the changes back */
 function updateDiscard() {
-  const b = $('#btn-discard');
-  b.classList.toggle('hidden', !S.recipe || !S.px || S.view !== 'develop' || isUnchanged());
+  const ready = !!S.recipe && !!S.px && S.view === 'develop';
+  const changed = ready && !isUnchanged();
+  // the arrow is there whenever there is something to go back to: changes, or a saved version
+  const more = ready && (changed || !!S.target || !!S.info?.versions?.length);
+  $('#btn-discard').classList.toggle('hidden', !changed);
+  $('#btn-discard-more').classList.toggle('hidden', !more);
+  $('#btn-discard-more').classList.toggle('solo', more && !changed);
+  $('#discard-split').classList.toggle('hidden', !more);
 }
+function closeDiscardMenu() { $('#discard-menu').classList.add('hidden'); }
+function openDiscardMenu() {
+  if (!S.recipe || !S.px) return;
+  const menu = $('#discard-menu');
+  menu.innerHTML = '';
+  const v = targetVersion();
+  const item = (label, sub, fn, { disabled = false, current = false } = {}) => {
+    const b = h('button', { role: 'menuitem', class: current ? 'current' : '', onclick: () => { closeDiscardMenu(); fn(); } },
+      (current ? '✓ ' : '') + label, h('small', {}, sub));
+    b.disabled = disabled;
+    menu.append(b);
+  };
+  item('Änderungen verwerfen', v ? `Zurück zu ${v.name}, wie gespeichert` : 'Zurück zum unbearbeiteten Foto', discardChanges, { disabled: isUnchanged() });
+  const atOriginal = !S.target && JSON.stringify(S.recipe) === JSON.stringify(defaultRecipe(S.mode));
+  item('Zurück zum Original', 'Alle Regler auf Standard – Speichern legt eine neue Version an. Die gespeicherten Versionen bleiben.',
+    () => { switchTarget(null, 'Zurück zum Original'); toast('Original – Speichern legt eine neue Version an. Rückgängig mit ↶.'); },
+    { disabled: atOriginal, current: atOriginal });
+  const vs = S.info?.versions || [];
+  if (vs.length) {
+    menu.append(h('hr'));
+    for (const x of [...vs].reverse()) {
+      const cur = x.editId === S.target;
+      item(`${x.name} bearbeiten`, `gespeichert ${fmtDate(x.savedAt)}${cur && !isUnchanged() ? ' · ungespeicherte Änderungen verwerfen' : ''}`,
+        () => switchTarget(x), { current: cur && isUnchanged(), disabled: cur && isUnchanged() });
+    }
+  }
+  menu.append(h('hr'));
+  item(S.before ? 'Vergleich beenden' : 'Original vergleichen (Vorher)', 'Taste \\ – auf dem Handy: Bild gedrückt halten',
+    () => { S.before = !S.before; updateToolButtons(); draw(); });
+  menu.classList.remove('hidden');
+  const r = $('#discard-split').getBoundingClientRect();
+  menu.style.top = `${r.bottom + 6}px`;
+  menu.style.left = `${Math.max(8, Math.min(window.innerWidth - menu.offsetWidth - 8, r.right - menu.offsetWidth))}px`;
+  menu.querySelector('button:not(:disabled)')?.focus();
+}
+document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#discard-menu, #btn-discard-more')) closeDiscardMenu(); });
+$('#btn-discard-more').addEventListener('click', () => ($('#discard-menu').classList.contains('hidden') ? openDiscardMenu() : closeDiscardMenu()));
 function discardChanges() {
   if (!S.recipe || isUnchanged()) return;
   const v = targetVersion();

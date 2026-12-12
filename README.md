@@ -26,7 +26,8 @@ Sie greift über die Immich-API auf deine Bibliothek zu. Das **Original bleibt i
 - **Reparieren:** Bereichsreparatur mit Heilen oder Stempeln (bis zu 32 Stellen, Quelle wird
   automatisch gesucht und lässt sich verschieben)
 - **Bewerten:** Sterne 1–5, Favorit (♥), Ablehnen (✕) – in Immich gespeichert, auch für die Versionen
-- **Clipping-Warnung:** Lichter rot, Tiefen blau (Taste `J` oder die Dreiecke im Histogramm)
+- **Clipping-Warnung:** ausgefressene Lichter rot, abgesoffene Tiefen blau im Foto – Taste `J`, die Dreiecke
+  im Histogramm oder „◭ Clipping“ im Abschnitt Tonwert (auch auf dem Handy, wo es kein Histogramm gibt)
 - **Vergleichen:** 2–4 Fotos nebeneinander, Zoom und Verschieben gekoppelt, bewerten per Taste
 - **Stichwörter & Beschreibung** (Immich-Tags, mit Hierarchie „Urlaub/Italien“) für einzelne Fotos
   oder die ganze Auswahl, Filter nach Stichwort
@@ -242,6 +243,10 @@ waagerecht über eine Reglerzeile ziehen = Regler verstellen, in der Bibliothek 
   gespeicherten Stand – zur Version, die du bearbeitest, oder zum unbearbeiteten Foto. Der Entwurf
   wird gelöscht, es wird nichts gespeichert, auch nicht automatisch. „↶ Rückgängig“ holt die
   Änderungen zurück.
+- **Zurück zum Original:** der kleine Pfeil neben „Verwerfen“ (wie beim Speichern-Button) öffnet ein Menü:
+  *Änderungen verwerfen* (zurück zum gespeicherten Stand), *Zurück zum Original* (alle Regler auf
+  Standard, Speichern legt eine neue Version an – die gespeicherten bleiben), jede gespeicherte
+  Version zum Weiterbearbeiten und *Original vergleichen* (Vorher). Alles lässt sich mit ↶ zurücknehmen.
 - **Auswählen:** „Auswählen“ (oder Strg-/Umschalt-Klick, auf Handy/Tablet ½ s lange drücken) markiert mehrere
   Fotos. Danach: **Speichern** (nur die mit Entwurf) oder **Einstellungen übertragen…**
 - **Einstellungen übertragen** (Lightroom „Synchronisieren“): Vorlage ist das erste ausgewählte Foto,
@@ -511,7 +516,7 @@ Alben, `tests/flags.mjs` für Bewertungen und Clipping, `tests/optics.mjs` für 
 Export, `tests/merge.mjs` für HDR/Panorama (Testmaterial aus `tests/make_merge_set.py`) und
 `tests/denoise.mjs` fürs KI-Entrauschen – dafür reicht jedes ONNX-Modell mit Eingang N×3×256×256
 in `DENOISE_MODEL`; `tests/denoise_fallback.py` prüft den Wechsel auf den Prozessor bei einem
-GPU-Fehler – und `tests/timeline.mjs` für Zeitachse, Rückblick, Alben und Handy-Navigation, `tests/quick.mjs` fürs Bearbeiten mit der Immich-Vorschau, `tests/viewer.mjs` für Ansicht, Leisten ausblenden und EXIF, `tests/albums.mjs` für Kachelgröße, Zurück aus Alben und Tippen/lange Drücken auf dem Tablet, `tests/dupsave.mjs` für Zurückspringen beim Hintergrund-Speichern, Verwerfen und Versionen löschen, `tests/lensblur.mjs` für die Objektivunschärfe, die mit jedem ONNX-Modell
+GPU-Fehler – und `tests/timeline.mjs` für Zeitachse, Rückblick, Alben und Handy-Navigation, `tests/quick.mjs` fürs Bearbeiten mit der Immich-Vorschau, `tests/viewer.mjs` für Ansicht, Leisten ausblenden und EXIF, `tests/original.mjs` für das Menü am Verwerfen-Button und den Clipping-Schalter, `tests/albums.mjs` für Kachelgröße, Zurück aus Alben und Tippen/lange Drücken auf dem Tablet, `tests/dupsave.mjs` für Zurückspringen beim Hintergrund-Speichern, Verwerfen und Versionen löschen, `tests/lensblur.mjs` für die Objektivunschärfe, die mit jedem ONNX-Modell
 N×3×H×W → N×H×W in `DEPTH_MODEL` läuft und Vorschau und Server-Ergebnis vergleicht).
 
 ## Grenzen / Ideen für später
