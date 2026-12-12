@@ -124,5 +124,12 @@ await S((a) => { location.hash = `#/edit/${a}`; }, A);
 await ready(A);
 await idle();
 ok((await live(B)).length === 0, 'nothing saved after discarding (autosave on)');
+// 6) photo info overlay: I / the (i) button on the photo
+ok(await page.locator('#photo-info').isHidden(), 'photo info hidden by default');
+await page.keyboard.press('i');
+const info = await page.textContent('#photo-info');
+ok(await page.locator('#photo-info').isVisible() && info.includes('Canon') && info.includes('×') && info.includes('MB'), 'photo info with camera, size, file: ' + info);
+await page.locator('#btn-info').click();
+ok(await page.locator('#photo-info').isHidden() && await S(() => window.__darkroom.recipe && true), 'button hides it again (no gesture on the photo)');
 ok(errs.length === 0, 'no page errors ' + errs.join(' | '));
 await browser.close();

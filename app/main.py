@@ -908,7 +908,8 @@ async def asset_info(asset_id: str):
     return {
         "asset": _slim(a),
         "exif": {k: exif.get(k) for k in ("make", "model", "lensModel", "fNumber", "exposureTime", "iso", "focalLength", "dateTimeOriginal",
-                                          "latitude", "longitude", "city", "state", "country", "timeZone")},
+                                          "latitude", "longitude", "city", "state", "country", "timeZone",
+                                          "fileSizeInByte", "exifImageWidth", "exifImageHeight", "lensMake")},
         "geotag": bool(geotag.dawarich),
         "description": exif.get("description") or "",
         "merged": meta.get("merged"),

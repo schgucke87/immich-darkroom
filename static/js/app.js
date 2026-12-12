@@ -1128,6 +1128,7 @@ function updateSaveInfo() {
       ? `Neue Version – wird als Version ${nextVersionNo()} gespeichert. Das Original bleibt unverändert.`
       : 'Noch nicht gespeichert. Das Original bleibt immer unverändert.';
   updateSaveButton();
+  renderPhotoInfo();
   const name = S.info?.asset?.name || '';
   $('#file-name').textContent = v && S.info.versions.length > 1 ? `${name} · ${v.name}` : name;
 }
@@ -1197,6 +1198,57 @@ async function deleteVersion(v) {
     toast('Löschen fehlgeschlagen: ' + e.message, { error: true });
   }
 }
+
+// ---------------------------------------------------------------- photo info overlay (I)
+const fmtMB = (b) => (b >= 1e9 ? `${(b / 1e9).toLocaleString('de-DE', { maximumFractionDigits: 2 })} GB` : `${(b / 1e6).toLocaleString('de-DE', { maximumFractionDigits: 1 })} MB`);
+function fmtShutter(t) {
+  if (t == null || t === '') return '';
+  if (typeof t === 'string' && t.includes('/')) return `${t} s`;
+  const v = +t;
+  if (!isFinite(v) || v <= 0) return String(t);
+  return v >= 0.5 ? `${Math.round(v * 10) / 10} s` : `1/${Math.round(1 / v)} s`;
+}
+function togglePhotoInfo(on = !settings.photoInfo) {
+  settings.photoInfo = on;
+  storeSettings();
+  renderPhotoInfo();
+}
+function renderPhotoInfo() {
+  const box = $('#photo-info'), btn = $('#btn-info');
+  const on = !!settings.photoInfo && !!S.info;
+  btn.classList.toggle('active', !!settings.photoInfo);
+  btn.setAttribute('aria-pressed', String(!!settings.photoInfo));
+  box.classList.toggle('hidden', !on);
+  if (!on) return;
+  const a = S.info.asset || {}, ex = S.info.exif || {};
+  const rows = [];
+  const row = (icon, main, sub) => { if (main) rows.push(h('div', { class: 'pi-row' }, h('span', { class: 'pi-ico', 'aria-hidden': 'true' }, icon), h('div', {}, h('div', {}, main), sub ? h('div', { class: 'pi-sub' }, sub) : null))); };
+  // when it was taken (local time of the place)
+  const d = a.date && new Date(a.date);
+  if (d && !isNaN(d)) {
+    row('🕓', d.toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }),
+      d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'UTC' }) + (ex.timeZone ? ` · ${ex.timeZone}` : ''));
+  }
+  // camera, lens, exposure
+  const make = (ex.make || '').trim(), model = (ex.model || '').trim();
+  const cam = model && make && model.toLowerCase().startsWith(make.split(' ')[0].toLowerCase()) ? model : [make, model].filter(Boolean).join(' ');
+  const expo = [ex.focalLength ? `${Math.round(ex.focalLength * 10) / 10} mm` : '', ex.fNumber ? `f/${ex.fNumber}` : '', fmtShutter(ex.exposureTime), ex.iso ? `ISO ${ex.iso}` : ''].filter(Boolean).join(' · ');
+  if (cam || expo) row('📷', cam || 'Unbekannte Kamera', [ex.lensModel, expo].filter(Boolean).join('\n'));
+  // file
+  const W = a.w || ex.exifImageWidth || S.px?.fullW, H = a.h || ex.exifImageHeight || S.px?.fullH;
+  const ext = (a.name || '').split('.').pop().toUpperCase();
+  const size = W && H ? `${W} × ${H} px · ${(W * H / 1e6).toLocaleString('de-DE', { maximumFractionDigits: 1 })} MP` : '';
+  row('🖼', size || ext, [a.raw ? `RAW (${ext})` : ext, ex.fileSizeInByte ? fmtMB(ex.fileSizeInByte) : ''].filter(Boolean).join(' · '));
+  // place
+  const place = [ex.city, ex.state, ex.country].filter(Boolean).filter((x, i, l) => l.indexOf(x) === i).join(', ');
+  if (place || ex.latitude != null) row('📍', place || 'Standort gespeichert', ex.latitude != null ? `${(+ex.latitude).toFixed(5)}, ${(+ex.longitude).toFixed(5)}` : '');
+  // what is being edited
+  const v = targetVersion(), n = S.info.versions?.length || 0;
+  row('✎', v ? `${v.name} von ${n}` : n ? `Neue Version (${n} gespeichert)` : 'Noch keine gespeicherte Bearbeitung',
+    v?.savedAt ? `gespeichert ${new Date(v.savedAt).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' })}` : '');
+  box.replaceChildren(h('div', { class: 'pi-name', title: a.name || '' }, a.name || ''), ...rows);
+}
+$('#btn-info').addEventListener('click', () => togglePhotoInfo());
 
 function stageMsg(html) {
   const m = $('#stage-msg');
@@ -1433,6 +1485,7 @@ function startOne(p, moved) {
 }
 stage.addEventListener('pointerdown', (e) => {
   if (!S.px || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  if (e.target.closest('button, a')) return; // controls on the photo (info) are not gestures
   if (e.pointerType !== 'mouse') S.lastTouch = performance.now();
   if (S.tool === 'wb') { pickWB(e); return; }
   if (S.tool === 'focus') { pickFocus(e); return; }
@@ -2960,6 +3013,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'w' || e.key === 'W') setTool(S.tool === 'wb' ? null : 'wb');
   else if (e.key === 'z' || e.key === 'Z') toggleZoom();
   else if (e.key === 'g' || e.key === 'G') location.hash = '#/';
+  else if (e.key === 'i' || e.key === 'I') togglePhotoInfo();
   else if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && tag !== 'INPUT') neighbour(e.key === 'ArrowRight' ? 1 : -1);
 });
 

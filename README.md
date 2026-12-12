@@ -210,6 +210,9 @@ waagerecht über eine Reglerzeile ziehen = Regler verstellen, in der Bibliothek 
   Fotos werden nicht gespeichert; eine bestehende Version wird aktualisiert. Springst du gleich
   wieder zurück (z. B. mit der Zurück-Taste von Android), wartet das Foto, bis es gespeichert ist –
   es entsteht keine zweite, identische Version (der Server prüft das zusätzlich).
+- **Foto-Infos:** Das ⓘ oben rechts auf dem Foto (oder `I`) blendet die wichtigsten Daten ein –
+  Aufnahmezeit, Kamera und Objektiv, Brennweite/Blende/Zeit/ISO, Auflösung, Format, Dateigröße,
+  Ort und welche Version du bearbeitest. Die Einstellung bleibt für das Gerät gespeichert.
 - **✕ Verwerfen** (neben „Speichern“, nur sichtbar bei ungespeicherten Änderungen): zurück zum
   gespeicherten Stand – zur Version, die du bearbeitest, oder zum unbearbeiteten Foto. Der Entwurf
   wird gelöscht, es wird nichts gespeichert, auch nicht automatisch. „↶ Rückgängig“ holt die
@@ -392,6 +395,7 @@ zum Schließen des Browsers (höchstens 12 Stunden). „Abmelden“ steht oben r
 | `Strg+Umschalt+S` | Als Duplikat speichern |
 | `Strg+Umschalt+C / V` | Einstellungen kopieren / einfügen |
 | `G` | Bibliothek |
+| `I` | Foto-Infos ein/aus (Aufnahmedatum, Kamera, Objektiv, Belichtung, Größe, Ort, Version) |
 
 Regler: **Doppelklick** setzt zurück, auf den Zahlenwert klicken für eine exakte Eingabe.
 

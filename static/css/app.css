@@ -683,3 +683,16 @@ body:not(.mobile) .file-name { flex: 0 1 auto; min-width: 0; }
   body.mobile .split #btn-save { padding: 7px 8px 7px 11px; margin-left: 2px; font-size: 14px; }
   body.mobile .split .caret { padding: 0 6px 0 5px; }
 }
+
+/* ---- photo info overlay in the editor (I) */
+.stage-info-btn { position: absolute; right: 12px; top: 12px; z-index: 7; width: 32px; height: 32px; padding: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: rgba(0,0,0,.45); border: 1px solid rgba(255,255,255,.12); color: #ddd; opacity: .75; transition: opacity .15s, background .15s; }
+.stage-info-btn:hover, .stage-info-btn.active { opacity: 1; }
+.stage-info-btn.active { background: rgba(0,0,0,.7); color: var(--accent2); border-color: var(--accent); }
+.stage-info-btn svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.photo-info { position: absolute; right: 12px; top: 52px; z-index: 6; width: 270px; max-width: calc(100% - 24px); max-height: calc(100% - 64px); overflow: hidden; padding: 10px 12px; border-radius: 10px; background: rgba(12,14,20,.72); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); border: 1px solid rgba(255,255,255,.08); color: #e8e8e8; font-size: 12.5px; line-height: 1.35; pointer-events: none; box-shadow: 0 6px 24px rgba(0,0,0,.4); }
+.pi-name { font-weight: 600; font-size: 13.5px; margin-bottom: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pi-row { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 6px; margin-top: 7px; }
+.pi-ico { font-size: 13px; line-height: 1.35; text-align: center; opacity: .85; }
+.pi-sub { color: #a9afba; font-size: 11.5px; white-space: pre-line; overflow-wrap: anywhere; }
+body.mobile .stage-info-btn { right: 10px; top: 10px; width: 36px; height: 36px; }
+body.mobile .photo-info { right: 10px; top: 54px; width: auto; left: 10px; max-width: none; font-size: 12px; padding: 8px 10px; }
