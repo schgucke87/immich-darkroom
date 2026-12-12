@@ -31,7 +31,7 @@ def geometry(cx=16.0, cy=16.0, R=10.0, rh=4.2, scale=1.0):
         dx, dy = dx / n, dy / n
         ox, oy = vx - cx, vy - cy
         b = ox * dx + oy * dy
-        t = -b + math.sqrt(b * b - (ox * ox + oy * oy - R * R))
+        t = -b + math.sqrt(b * b - (ox * ox + oy * oy - R * R)) + 1.5 * scale
         lines.append(((px, py), (vx + t * dx, vy + t * dy)))
     return R, verts, lines
 
@@ -43,10 +43,11 @@ def svg(tile=True, scale=1.0):
     bg = f'<rect width="32" height="32" rx="7.5" fill="rgb{NAVY}"/>' if tile else ""
     return (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
-        f'<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="rgb{C1}"/><stop offset="1" stop-color="rgb{C2}"/></linearGradient>'
-        f'<clipPath id="c"><circle cx="16" cy="16" r="{R + 0.95 * scale:.2f}"/></clipPath></defs>'
-        f'{bg}<g fill="none" stroke="url(#g)" stroke-width="{1.9 * scale:.2f}" stroke-linecap="round" stroke-linejoin="round" clip-path="url(#c)">'
-        f'<circle cx="16" cy="16" r="{R}"/><polygon points="{hexagon}"/>{segs}</g></svg>\n'
+        f'<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="32" y2="32"><stop offset="0" stop-color="rgb{C1}"/><stop offset="1" stop-color="rgb{C2}"/></linearGradient>'
+        # blades are clipped to the ring's centre line, so nothing pokes out of the ring
+        f'<clipPath id="c"><circle cx="16" cy="16" r="{R:.2f}"/></clipPath></defs>'
+        f'{bg}<g fill="none" stroke="url(#g)" stroke-width="{1.9 * scale:.2f}" stroke-linecap="round" stroke-linejoin="round">'
+        f'<g clip-path="url(#c)"><polygon points="{hexagon}"/>{segs}</g><circle cx="16" cy="16" r="{R:.2f}"/></g></svg>\n'
     )
 
 
@@ -61,18 +62,23 @@ def png(size, path, pad=0.0, radius=True, scale=ICON_SCALE):
     R, verts, lines = geometry(scale=scale)
     w = round(1.9 * scale * k)
     c = tr((16, 16))
-    d.ellipse([c[0] - R * k, c[1] - R * k, c[0] + R * k, c[1] + R * k], outline=255, width=w)
     pts = [tr(v) for v in verts]
     d.line(pts + [pts[0]], fill=255, width=w, joint="curve")
     for a, b in lines:
         d.line([tr(a), tr(b)], fill=255, width=w)
         for p in (tr(a),):
             d.ellipse([p[0] - w / 2, p[1] - w / 2, p[0] + w / 2, p[1] + w / 2], fill=255)
+    # blades clipped to the ring's centre line, then the ring (centred on R) on top:
+    # no blade end can stick out of the ring
     disk = Image.new("L", (S, S), 0)
-    ro = (R + 0.95 * scale) * k
-    ImageDraw.Draw(disk).ellipse([c[0] - ro, c[1] - ro, c[0] + ro, c[1] + ro], fill=255)
+    ri = R * k
+    ImageDraw.Draw(disk).ellipse([c[0] - ri, c[1] - ri, c[0] + ri, c[1] + ri], fill=255)
     from PIL import ImageChops
     mask = ImageChops.multiply(mask, disk)
+    ring = Image.new("L", (S, S), 0)
+    ro = R * k + w / 2  # PIL draws the outline inside the box: centre it on R
+    ImageDraw.Draw(ring).ellipse([c[0] - ro, c[1] - ro, c[0] + ro, c[1] + ro], outline=255, width=w)
+    mask = ImageChops.lighter(mask, ring)
     grad = Image.new("RGB", (S, S))
     gp = grad.load()
     for y in range(S):
