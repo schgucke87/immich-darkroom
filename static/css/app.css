@@ -81,9 +81,11 @@ main { height: calc(100% - 44px); }
 
 /* ---------- library grid ---------- */
 .grid-wrap { flex: 1; overflow-y: auto; padding: 12px; }
-.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(calc(170px * var(--ts, 1)), 1fr)); gap: 8px; }
 .cell { position: relative; aspect-ratio: 1; background: var(--bg3); border-radius: 4px; overflow: hidden; cursor: pointer; }
 .cell img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .15s; }
+/* touch: no image callout / text selection while holding a tile (the long press selects) */
+.cell, .cell img, .album-card, .album-card img { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; -webkit-user-drag: none; }
 .cell:hover img { transform: scale(1.03); }
 .cell .tags { position: absolute; left: 6px; bottom: 6px; display: flex; gap: 4px; }
 .cell .tag { font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 3px; background: rgba(0,0,0,.65); color: #ddd; }
@@ -272,7 +274,7 @@ body.mobile .chips ul { display: contents; }
 body.mobile .chips li { flex: none; white-space: nowrap; border: 1px solid var(--line); border-radius: 16px; padding: 6px 12px !important; }
 body.mobile .chips li.active { border-color: var(--accent); }
 body.mobile .grid-wrap { padding: 2px 2px env(safe-area-inset-bottom); }
-body.mobile .grid { grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 2px; }
+body.mobile .grid { grid-template-columns: repeat(auto-fill, minmax(calc(96px * var(--ts, 1)), 1fr)); gap: 2px; }
 body.mobile .cell { border-radius: 0; }
 body.mobile .cell:hover img { transform: none; }
 body.mobile .tool-main { padding: 10px 10px calc(10px + env(safe-area-inset-bottom)); }
@@ -553,8 +555,8 @@ textarea:disabled { opacity: .45; }
 body.mobile .merge-opts { margin-left: 0; }
 
 /* ---- library timeline (grouped by day, like Immich) */
-.grid.timeline { display: block; --row-h: 180px; }
-body.mobile .grid.timeline { --row-h: 104px; }
+.grid.timeline { display: block; --row-h: calc(180px * var(--ts, 1)); }
+body.mobile .grid.timeline { --row-h: calc(104px * var(--ts, 1)); }
 .month-head { font-size: 19px; font-weight: 600; margin: 20px 2px 2px; }
 .month-head:first-child { margin-top: 2px; }
 .day { margin-bottom: 10px; }
@@ -590,8 +592,8 @@ body.mobile .mem-card { width: 108px; height: 148px; border-radius: 8px; }
 .mem-back .muted { font-weight: 400; }
 
 /* ---- justified grid (rows in the photos' aspect ratio, without days) */
-.grid.justified { display: flex; flex-wrap: wrap; gap: 4px; --row-h: 180px; }
-body.mobile .grid.justified { gap: 2px; --row-h: 104px; }
+.grid.justified { display: flex; flex-wrap: wrap; gap: 4px; --row-h: calc(180px * var(--ts, 1)); }
+body.mobile .grid.justified { gap: 2px; --row-h: calc(104px * var(--ts, 1)); }
 .grid.justified::after { content: ''; flex: 999999 1 0; }
 .justified .cell { aspect-ratio: auto; height: var(--row-h); flex: var(--ar, 1) 1 calc(var(--ar, 1) * var(--row-h)); min-width: 0; border-radius: 2px; }
 
@@ -602,7 +604,7 @@ body.mobile .grid.justified { gap: 2px; --row-h: 104px; }
 .albums-bar h2 { margin: 0; font-size: 20px; font-weight: 600; flex: 1; }
 .albums-bar h2 .muted { font-size: 15px; font-weight: 400; margin-left: 4px; }
 #album-search { width: 260px; max-width: 100%; }
-.album-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 18px 14px; }
+.album-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, calc(180px * var(--as, 1))), 1fr)); gap: 18px 14px; }
 .album-card { display: flex; flex-direction: column; align-items: stretch; gap: 3px; padding: 0; background: none; border: 0; text-align: left; cursor: pointer; color: var(--fg); min-width: 0; }
 .album-cover { display: block; aspect-ratio: 1; border-radius: 12px; overflow: hidden; background: var(--bg3); margin-bottom: 5px; }
 .album-cover img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .2s; }
@@ -611,7 +613,7 @@ body.mobile .grid.justified { gap: 2px; --row-h: 104px; }
 .album-name { font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .album-count { font-size: 12px; }
 body.mobile .albums-wrap { padding: 10px max(12px, env(safe-area-inset-left)) 16px; }
-body.mobile .album-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 12px; }
+body.mobile .album-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, calc(140px * var(--as, 1))), 1fr)); gap: 16px 12px; }
 body.mobile #album-search { width: 100%; }
 #coll-album .chip-x { margin-left: 8px; color: var(--muted); font-size: 16px; line-height: 1; cursor: pointer; }
 body:not(.mobile) #coll-album { display: none; }
@@ -636,8 +638,8 @@ body.mobile #albums { display: none !important; }
 .day-cells, .grid.justified { align-items: flex-start; }
 .m-nav-btn.active { background: transparent; border-color: transparent; }
 /* timeline with square tiles: the days hold the usual grid */
-.grid.timeline.square .day-cells { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
-body.mobile .grid.timeline.square .day-cells { grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 2px; }
+.grid.timeline.square .day-cells { display: grid; grid-template-columns: repeat(auto-fill, minmax(calc(170px * var(--ts, 1)), 1fr)); gap: 8px; }
+body.mobile .grid.timeline.square .day-cells { grid-template-columns: repeat(auto-fill, minmax(calc(96px * var(--ts, 1)), 1fr)); gap: 2px; }
 .grid.timeline.square .day-cells::after { display: none; }
 .grid.timeline.square .cell { aspect-ratio: 1; height: auto; border-radius: 4px; }
 body.mobile .grid.timeline.square .cell { border-radius: 2px; }
@@ -754,3 +756,9 @@ body:not(.mobile) .stage-panels-btn { display: none; }
 .exif-modal td:last-child { overflow-wrap: anywhere; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }
 .exif-modal tr.hide, .exif-modal details.hide { display: none; }
 body.mobile .exif-modal td:first-child { width: 42%; }
+
+/* ---- size of the thumbnails (slider in the library / albums bar) */
+.size-ctl { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+.size-ctl svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; flex: none; }
+.size-ctl input[type=range] { width: 110px; margin: 0; }
+body.mobile .size-ctl input[type=range] { width: 84px; }

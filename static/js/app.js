@@ -99,6 +99,13 @@ function route() {
   const m = location.hash.match(/^#\/edit\/([0-9a-f-]+)/i);
   const t = location.hash.match(/^#\/tools(?:\/([\w-]+))?/);
   const vw = location.hash.match(/^#\/view\/([0-9a-f-]+)/i);
+  const al = location.hash.match(/^#\/album\/([\w-]+)/);
+  if (al) {
+    if (S.lib.albumId !== al[1]) selectCollection({ albumId: al[1] }, $(`#albums li[data-album="${al[1]}"]`) || $('#coll-album'));
+    showView('library');
+    return;
+  }
+  if (!m && !vw && !t && S.lib.albumId) selectCollection({}, $('#collections li[data-coll="all"]')); // back from an album
   if (m) { if (S.id !== m[1] || S.reload === m[1]) openAsset(m[1]); showView('develop'); }
   else if (vw) { showView('viewer'); openViewer(vw[1]); }
   else if (t) { showView('tools'); tools.open(t[1]); }
@@ -122,7 +129,9 @@ function showView(v) {
   if (v === 'library' && S.vid) revealCell(S.vid);
   if (v === 'albums') renderAlbumsView();
   $('#dev-tools').classList.toggle('hidden', v !== 'develop');
-  $$('.mode-btn, .m-nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === (v === 'viewer' ? 'library' : v)));
+  const nav = v === 'viewer' || v === 'library' ? (S.lib.albumId ? 'albums' : 'library') : v; // inside an album: the Alben tab
+  $$('.mode-btn, .m-nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === nav));
+  if (v === 'library' || v === 'albums') S.vFromLib = false;
   if (v === 'develop') requestAnimationFrame(() => { layout(); draw(); });
   if (v === 'library' && (!S.lib.items.length || S.lib.stale)) { S.lib.stale = false; loadGrid(true); }
   else if (v === 'library') refreshDraftCount();
@@ -160,10 +169,11 @@ async function loadAlbums() {
     const al = await api('/api/albums');
     S.albums = al;
     if (S.view === 'albums') renderAlbumsView();
+    queueMicrotask(renderAlbumChip);
     const ul = $('#albums'); ul.innerHTML = '';
     for (const a of al) {
       const li = h('li', { 'data-album': a.id }, h('span', {}, a.name || '(ohne Name)'), h('span', { class: 'count' }, String(a.count ?? '')));
-      li.addEventListener('click', () => selectCollection({ albumId: a.id }, li));
+      li.addEventListener('click', () => openAlbum(a.id));
       ul.append(li);
     }
   } catch (e) { /* ignore */ }
@@ -180,7 +190,7 @@ function renderAlbumsView() {
   if (!list.length) { grid.append(h('div', { class: 'grid-more' }, S.albums.length ? 'Kein Album gefunden' : 'Noch keine Alben in Immich')); return; }
   for (const a of list) {
     const card = h('button', { class: 'album-card' + (S.lib.albumId === a.id ? ' active' : ''), 'data-album': a.id, title: a.name || '' },
-      h('span', { class: 'album-cover' }, a.thumb ? h('img', { src: `/api/thumb/${a.thumb}`, alt: '', loading: 'lazy' }) : null),
+      h('span', { class: 'album-cover' }, a.thumb ? h('img', { src: thumbSrc(a.thumb, 'album'), alt: '', loading: 'lazy' }) : null),
       h('span', { class: 'album-name' }, a.name || '(ohne Name)'),
       h('span', { class: 'album-count muted' }, `${a.count ?? 0} ${a.count === 1 ? 'Foto' : 'Fotos'}`));
     card.addEventListener('click', () => openAlbum(a.id));
@@ -189,31 +199,45 @@ function renderAlbumsView() {
 }
 $('#album-search').addEventListener('input', debounce(renderAlbumsView, 150));
 function openAlbum(id) {
-  const li = $(`#albums li[data-album="${id}"]`) || $('#coll-album');
-  selectCollection({ albumId: id }, li);
-  location.hash = '#/';
+  location.hash = `#/album/${id}`; // own history entry: the back gesture returns to where the album was opened
+}
+/** the library view to go back to: the open album or all photos */
+const libHash = () => (S.lib.albumId ? `#/album/${S.lib.albumId}` : '#/');
+/** viewer -> library: step back in the history when we came from there (keeps album vs. photos, no extra entry) */
+function backToLibrary() {
+  if (S.vFromLib) history.back();
+  else location.hash = libHash();
 }
 
+function renderAlbumChip() {
+  const id = S.lib.albumId;
+  const chip = $('#coll-album');
+  const al = id && (S.albums || []).find((a) => a.id === id);
+  chip.classList.toggle('hidden', !id);
+  chip.innerHTML = '';
+  if (!id) return;
+  const x = h('span', { class: 'chip-x', title: 'Album schließen', role: 'button' }, '×');
+  x.addEventListener('click', (e) => { e.stopPropagation(); location.hash = '#/'; });
+  chip.append(h('span', {}, '▣ ' + (al?.name || 'Album')), x);
+  chip.classList.add('active');
+  const li = $(`#albums li[data-album="${id}"]`);
+  if (li) { $$('#collections li, #albums li').forEach((y) => y.classList.toggle('active', y === li || y === chip)); }
+}
 function selectCollection(opts, li) {
   $$('#collections li, #albums li').forEach((x) => x.classList.remove('active'));
   li.classList.add('active');
   // the album being shown, as a chip (on the phone the album list is in the Alben tab)
-  const chip = $('#coll-album');
-  const al = opts.albumId && (S.albums || []).find((a) => a.id === opts.albumId);
-  chip.classList.toggle('hidden', !opts.albumId);
-  chip.innerHTML = '';
-  if (opts.albumId) {
-    const x = h('span', { class: 'chip-x', title: 'Album schließen', role: 'button' }, '×');
-    x.addEventListener('click', (e) => { e.stopPropagation(); selectCollection({}, $('#collections li[data-coll="all"]')); });
-    chip.append(h('span', {}, '▣ ' + (al?.name || 'Album')), x);
-    chip.classList.add('active');
-  }
   S.lib.albumId = opts.albumId || null;
+  renderAlbumChip();
   S.lib.fav = !!opts.fav;
   S.lib.drafts = !!opts.drafts;
   loadGrid(true);
 }
-$$('#collections li').forEach((li) => li.addEventListener('click', () => selectCollection({ fav: li.dataset.coll === 'fav', drafts: li.dataset.coll === 'drafts' }, li)));
+$$('#collections li').forEach((li) => li.addEventListener('click', () => {
+  if (li.id === 'coll-album') return;
+  if (S.lib.albumId && /^#\/album\//.test(location.hash)) history.replaceState(null, '', '#/'); // no hashchange: just leave the album route
+  selectCollection({ fav: li.dataset.coll === 'fav', drafts: li.dataset.coll === 'drafts' }, li);
+}));
 $('#search').addEventListener('input', debounce((e) => { S.lib.query = e.target.value; loadGrid(true); }, 400));
 
 async function loadGrid(reset) {
@@ -366,7 +390,7 @@ async function renderMemories() {
 function cell(a) {
   const c = h('div', { class: 'cell' + (a.id === (S.vid || S.id) ? ' selected' : '') + (S.sel.has(a.id) ? ' picked' : ''), title: a.name, 'data-id': a.id },
     h('span', { class: 'pick', 'aria-hidden': 'true' }),
-    h('img', { src: `/api/thumb/${a.id}`, loading: 'lazy', alt: '' }),
+    h('img', { src: thumbSrc(a.id, 'thumb'), loading: 'lazy', alt: '' }),
     h('div', { class: 'tags' }, a.raw ? h('span', { class: 'tag raw' }, 'RAW') : null, a.stack ? h('span', { class: 'tag' }, `▤ ${a.stack}`) : null,
       a.draft ? h('span', { class: 'tag draft', title: 'Ungespeicherte Änderungen (Entwurf)' }, '✎ Entwurf') : null,
       gpsTag(a.gps)),
@@ -376,14 +400,49 @@ function cell(a) {
   c.addEventListener('mouseenter', () => { S.hoverId = a.id; });
   c.addEventListener('mouseleave', () => { if (S.hoverId === a.id) S.hoverId = null; });
   c.addEventListener('click', (e) => {
+    if (gridTouch.longPressed) { gridTouch.longPressed = false; e.preventDefault(); return; } // the long press already picked it
     if (S.selecting || e.ctrlKey || e.metaKey || e.shiftKey) { pickCell(a.id, e.shiftKey); return; }
     if (settings.openIn === 'editor') { S.navDir = 1; S.openedVia = null; location.hash = `#/edit/${a.id}`; }
-    else location.hash = `#/view/${a.id}`;
+    else { S.vFromLib = true; location.hash = `#/view/${a.id}`; }
   });
-  // long press (touch) or right click starts selecting, like Lightroom mobile
-  c.addEventListener('contextmenu', (e) => { e.preventDefault(); if (!S.sel.has(a.id)) pickCell(a.id, false); });
+  // long press (touch) or right click starts selecting, like Lightroom mobile. Touch uses our own timer:
+  // some browsers (older iPad Safari) send contextmenu for a plain tap, others never send it on touch.
+  c.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    if (gridTouch.recent()) return;
+    if (!S.sel.has(a.id)) pickCell(a.id, false);
+  });
+  c.addEventListener('pointerdown', (e) => gridTouch.down(e, a.id));
   return c;
 }
+/** touch long press on library cells (500 ms without moving) */
+const gridTouch = {
+  t: null, x: 0, y: 0, at: -1e9, longPressed: false,
+  recent() { return performance.now() - this.at < 1500; },
+  down(e, id) {
+    if (e.pointerType !== 'touch') return;
+    this.cancel();
+    this.at = performance.now();
+    this.longPressed = false;
+    this.x = e.clientX; this.y = e.clientY;
+    this.t = setTimeout(() => {
+      this.t = null;
+      this.longPressed = true;
+      setTimeout(() => { this.longPressed = false; }, 800); // no click follows on some devices
+      if (!S.sel.has(id)) pickCell(id, false);
+      navigator.vibrate?.(15);
+    }, 500);
+  },
+  cancel() { if (this.t) { clearTimeout(this.t); this.t = null; } },
+};
+addEventListener('pointermove', (e) => {
+  if (gridTouch.t && e.pointerType === 'touch' && Math.hypot(e.clientX - gridTouch.x, e.clientY - gridTouch.y) > 10) gridTouch.cancel();
+  if (e.pointerType === 'touch') gridTouch.at = performance.now();
+}, { passive: true });
+['pointerup', 'pointercancel'].forEach((t) => addEventListener(t, (e) => {
+  if (e.pointerType === 'touch') { gridTouch.cancel(); gridTouch.at = performance.now(); }
+}, { passive: true }));
+$('#grid-wrap').addEventListener('scroll', () => gridTouch.cancel(), { passive: true });
 
 // ---------------------------------------------------------------- stars / pick / reject (stored in Immich)
 function ratingTag(r) {
@@ -3191,6 +3250,59 @@ const settings = (() => {
 })();
 function storeSettings() { localStorage.setItem('darkroom-settings', JSON.stringify(settings)); }
 
+// ---------------------------------------------------------------- size of the thumbnails (photos and albums separately)
+const THUMB_STEPS = [0.55, 0.7, 0.85, 1, 1.25, 1.55, 1.9, 2.4];
+const THUMB_DEF = 3;
+const sizeKey = (kind) => (kind === 'album' ? 'albumSize' : 'thumbSize');
+function thumbStep(kind) {
+  const v = settings[sizeKey(kind)];
+  return Number.isInteger(v) && v >= 0 && v < THUMB_STEPS.length ? v : THUMB_DEF;
+}
+/** big tiles get Immich's preview instead of the small thumbnail (which would look blurry) */
+const thumbBig = (kind) => THUMB_STEPS[thumbStep(kind)] * (S.mobile ? 104 : 180) * Math.min(2, devicePixelRatio || 1) > 330;
+function thumbSrc(id, kind) { return `/api/thumb/${id}` + (thumbBig(kind) ? '?size=preview' : ''); }
+function applyThumbSize(kind) {
+  const k = THUMB_STEPS[thumbStep(kind)];
+  document.body.style.setProperty(kind === 'album' ? '--as' : '--ts', String(k));
+  const inp = $(kind === 'album' ? '#album-size' : '#thumb-size');
+  if (inp) { inp.value = String(thumbStep(kind)); inp.title = `Größe der Miniaturansichten (${Math.round(k * 100)} %)`; }
+  // switch the image source where the tiles crossed the size the small thumbnail is good for
+  const sel = kind === 'album' ? '#album-grid .album-card' : '#grid .cell';
+  $$(sel).forEach((c) => {
+    const img = c.querySelector('img');
+    const id = c.dataset.id || (S.albums || []).find((x) => x.id === c.dataset.album)?.thumb;
+    if (img && id) { const src = thumbSrc(id, kind); if (!img.src.endsWith(src)) img.src = src; }
+  });
+}
+function setThumbStep(kind, step) {
+  step = Math.max(0, Math.min(THUMB_STEPS.length - 1, step));
+  if (step === thumbStep(kind)) return;
+  settings[sizeKey(kind)] = step;
+  storeSettings();
+  applyThumbSize(kind);
+}
+['thumb', 'album'].forEach((kind) => {
+  const inp = $(kind === 'album' ? '#album-size' : '#thumb-size');
+  inp.max = String(THUMB_STEPS.length - 1);
+  inp.addEventListener('input', () => setThumbStep(kind, +inp.value));
+  applyThumbSize(kind);
+});
+// two-finger pinch on the photo grid / album grid changes the size, like in the photo apps
+[['#grid-wrap', 'thumb'], ['.albums-wrap', 'album']].forEach(([selector, kind]) => {
+  const el = $(selector);
+  let d0 = 0;
+  const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  el.addEventListener('touchstart', (e) => { d0 = e.touches.length === 2 ? dist(e.touches) : 0; }, { passive: true });
+  el.addEventListener('touchmove', (e) => {
+    if (e.touches.length !== 2 || !d0) return;
+    e.preventDefault(); // no page zoom
+    const r = dist(e.touches) / d0;
+    if (r > 1.3 || r < 0.77) { setThumbStep(kind, thumbStep(kind) + (r > 1 ? 1 : -1)); d0 = dist(e.touches); }
+  }, { passive: false });
+  el.addEventListener('touchend', (e) => { if (e.touches.length < 2) d0 = 0; }, { passive: true });
+  el.addEventListener('gesturestart', (e) => e.preventDefault()); // iPad Safari: no page zoom either
+});
+
 function openSettings() {
   closeSaveMenu();
   const fmt = h('select', {}, h('option', { value: 'jpeg' }, 'JPEG (sRGB)'), h('option', { value: 'tiff' }, 'TIFF 16 Bit (sRGB)'));
@@ -3370,7 +3482,7 @@ document.addEventListener('keydown', (e) => {
     else if (k === 'I') showExif(S.vid);
     else if (k === 'i') togglePhotoInfo();
     else if (k === 'z' || k === 'Z') vToggleZoom();
-    else if (k === 'Escape' || k === 'g' || k === 'G') location.hash = '#/';
+    else if (k === 'Escape' || k === 'g' || k === 'G') backToLibrary();
     return;
   }
   if (S.view !== 'develop' || typing) return;
@@ -3392,7 +3504,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'Enter' && S.tool === 'crop') setTool(null);
   else if (e.key === 'w' || e.key === 'W') setTool(S.tool === 'wb' ? null : 'wb');
   else if (e.key === 'z' || e.key === 'Z') toggleZoom();
-  else if (e.key === 'g' || e.key === 'G') location.hash = '#/';
+  else if (e.key === 'g' || e.key === 'G') location.hash = libHash();
   else if (e.key === 'I') showExif(S.id);
   else if (e.key === 'i') togglePhotoInfo();
   else if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && tag !== 'INPUT') neighbour(e.key === 'ArrowRight' ? 1 : -1);
@@ -3428,7 +3540,8 @@ function setCat(cat) {
 $$('#m-bar [data-cat]').forEach((b) => b.addEventListener('click', () => setCat(b.dataset.cat)));
 $('#m-bar [data-act=auto]').addEventListener('click', () => { if (S.recipe) toast(autoTone() === 'undone' ? 'Automatik zurückgenommen.' : 'Automatische Tonwerte angewendet.', { ms: 1500 }); });
 $('#m-back').addEventListener('click', () => {
-  if (S.view !== 'develop') { location.hash = '#/'; return; }
+  if (S.view === 'viewer') { backToLibrary(); return; }
+  if (S.view !== 'develop') { location.hash = libHash(); return; }
   // editor -> viewer: show the saved result if there is one
   const v = targetVersion();
   const to = v ? v.editId : S.openedVia || S.id;

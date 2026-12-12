@@ -82,8 +82,15 @@ Sie greift über die Immich-API auf deine Bibliothek zu. Das **Original bleibt i
   die Fotos unbeschnitten in Zeilen, aus gleich große, quadratische Kacheln.
 
   Suchergebnisse sind nach Relevanz sortiert und erscheinen deshalb ohne Tagesgruppen.
+- **Größe der Miniaturansichten:** Regler ▦ in der Leiste über den Fotos und über den Alben
+  (getrennt einstellbar, wird pro Gerät gemerkt); auf Touch-Geräten geht es auch mit zwei
+  Fingern (auseinanderziehen = größer). Große Kacheln laden Immichs Vorschau statt des kleinen
+  Vorschaubilds, damit sie scharf bleiben.
 - **Alben** als eigener Bereich (oben „Alben“, auf dem Handy unten): Kacheln mit Titelbild,
-  Anzahl und Suche; ein Tipp öffnet das Album in der Bibliothek.
+  Anzahl und Suche; ein Tipp öffnet das Album in der Bibliothek. Ein offenes Album hat eine
+  eigene Adresse (`#/album/…`): Zurück (Android-Geste, Browser) führt dorthin, woher es geöffnet
+  wurde – in die Alben-Übersicht oder zu „Alle Fotos“. Aus einem Foto des Albums geht es zurück
+  ins Album.
 - **Auf dem Handy** liegt die Navigation unten wie in der Immich-App: *Fotos · Alben ·
   Werkzeuge*. Beim Entwickeln wird sie ausgeblendet; „Fotos“ nochmals antippen springt nach oben.
 - **Rückblick „Vor … Jahren“:** oben in „Alle Fotos“ eine Karte pro Jahr mit Fotos von genau
@@ -235,7 +242,7 @@ waagerecht über eine Reglerzeile ziehen = Regler verstellen, in der Bibliothek 
   gespeicherten Stand – zur Version, die du bearbeitest, oder zum unbearbeiteten Foto. Der Entwurf
   wird gelöscht, es wird nichts gespeichert, auch nicht automatisch. „↶ Rückgängig“ holt die
   Änderungen zurück.
-- **Auswählen:** „Auswählen“ (oder Strg-/Umschalt-Klick, am Handy lange drücken) markiert mehrere
+- **Auswählen:** „Auswählen“ (oder Strg-/Umschalt-Klick, auf Handy/Tablet ½ s lange drücken) markiert mehrere
   Fotos. Danach: **Speichern** (nur die mit Entwurf) oder **Einstellungen übertragen…**
 - **Einstellungen übertragen** (Lightroom „Synchronisieren“): Vorlage ist das erste ausgewählte Foto,
   die kopierten Einstellungen oder das zuletzt bearbeitete Foto. Du wählst, was übertragen wird
@@ -504,7 +511,7 @@ Alben, `tests/flags.mjs` für Bewertungen und Clipping, `tests/optics.mjs` für 
 Export, `tests/merge.mjs` für HDR/Panorama (Testmaterial aus `tests/make_merge_set.py`) und
 `tests/denoise.mjs` fürs KI-Entrauschen – dafür reicht jedes ONNX-Modell mit Eingang N×3×256×256
 in `DENOISE_MODEL`; `tests/denoise_fallback.py` prüft den Wechsel auf den Prozessor bei einem
-GPU-Fehler – und `tests/timeline.mjs` für Zeitachse, Rückblick, Alben und Handy-Navigation, `tests/quick.mjs` fürs Bearbeiten mit der Immich-Vorschau, `tests/viewer.mjs` für Ansicht, Leisten ausblenden und EXIF, `tests/dupsave.mjs` für Zurückspringen beim Hintergrund-Speichern, Verwerfen und Versionen löschen, `tests/lensblur.mjs` für die Objektivunschärfe, die mit jedem ONNX-Modell
+GPU-Fehler – und `tests/timeline.mjs` für Zeitachse, Rückblick, Alben und Handy-Navigation, `tests/quick.mjs` fürs Bearbeiten mit der Immich-Vorschau, `tests/viewer.mjs` für Ansicht, Leisten ausblenden und EXIF, `tests/albums.mjs` für Kachelgröße, Zurück aus Alben und Tippen/lange Drücken auf dem Tablet, `tests/dupsave.mjs` für Zurückspringen beim Hintergrund-Speichern, Verwerfen und Versionen löschen, `tests/lensblur.mjs` für die Objektivunschärfe, die mit jedem ONNX-Modell
 N×3×H×W → N×H×W in `DEPTH_MODEL` läuft und Vorschau und Server-Ergebnis vergleicht).
 
 ## Grenzen / Ideen für später

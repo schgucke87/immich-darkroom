@@ -123,7 +123,7 @@ async function albumsAndNav(viewport, mobile) {
   await page.waitForSelector('#album-grid .album-card');
   await page.screenshot({ path: `${out}/albums_${tag}.png` });
   await page.click('.album-card');
-  await page.waitForFunction(() => location.hash === '#/' && window.__darkroom.lib.albumId && !window.__darkroom.lib.loading && document.querySelectorAll('#grid .cell').length === 1);
+  await page.waitForFunction(() => location.hash.startsWith('#/album/') && window.__darkroom.lib.albumId && !window.__darkroom.lib.loading && document.querySelectorAll('#grid .cell').length === 1);
   ok(true, `${tag}: album opens in the library`);
   if (mobile) {
     ok((await page.textContent('#coll-album')).includes('Urlaub') && await page.isVisible('#coll-album'), 'mobile: album chip');
