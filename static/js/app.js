@@ -1,4 +1,5 @@
 import { Renderer, parseProxy } from './shader.js';
+import { buildQuickProxy, loadImage } from './quickproxy.js';
 import { initTools } from './tools.js';
 import { outToSrc, srcToOut, geoMatrix, applyH } from './geo.js';
 import { initLocal } from './local.js';
@@ -980,14 +981,34 @@ async function openAsset(id) {
       h('span', {}, [ex.focalLength ? `${Math.round(ex.focalLength)} mm` : '', ex.fNumber ? `f/${ex.fNumber}` : '', ex.exposureTime ? `${ex.exposureTime}s` : '', ex.iso ? `ISO ${ex.iso}` : ''].filter(Boolean).join(' · ')),
     );
     stageMsg(`<span class="spinner"></span>${info.asset.raw ? 'RAW wird entwickelt…' : 'Bild wird geladen…'}`);
-    let buf = ready && await ready.buf;
-    if (!buf) {
+    const fetchProxy = async () => {
       const r = await authFetch(proxyUrl(id));
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
-      buf = await r.arrayBuffer();
+      return r.arrayBuffer();
+    };
+    let buf = ready && (settings.source !== 'immich' || ready.bufDone) ? await ready.buf : null;
+    let px = null;
+    if (!buf && settings.source === 'immich') {
+      // Immich's preview: editable at once; the server loads the original for zooming
+      try {
+        px = buildQuickProxy(await loadImage(peekSrc(id), peekCache.get(id)), info.asset.raw, [info.asset.w, info.asset.h]);
+      } catch (e) { px = null; }
+      if (ctx !== S.openToken) return;
+      if (px) {
+        authFetch(`/api/prefetch/${id}?full=1`, { method: 'POST' }).catch(() => {});
+        if (info.asset.raw) { // the real development replaces it when it is ready
+          const wait = (ready && ready.buf) || fetchProxy();
+          quickBadge(true);
+          Promise.resolve(wait).then((b) => { if (b && ctx === S.openToken) swapProxy(parseProxy(b)); })
+            .catch(() => {}).finally(() => { if (ctx === S.openToken) quickBadge(false); });
+        }
+      }
     }
-    if (ctx !== S.openToken) return;
-    const px = parseProxy(buf);
+    if (!px) {
+      if (!buf) buf = await fetchProxy();
+      if (ctx !== S.openToken) return;
+      px = parseProxy(buf);
+    }
     S.px = px; S.mode = px.mode;
     R.setProxy(px);
     R.setLens(null); S.lens = null;
@@ -1029,6 +1050,18 @@ async function openAsset(id) {
   }
 }
 
+/** the editable preview from Immich's preview -> the real one (RAW development) */
+function swapProxy(px) {
+  S.px = px;
+  R.setProxy(px);
+  if (S.lens) { S.lensKey = null; loadLens(); }
+  layout(); draw();
+}
+function quickBadge(on) {
+  const b = $('#quick-badge');
+  b.classList.toggle('hidden', !on);
+}
+
 function targetVersion() { return S.info?.versions?.find((v) => v.editId === S.target) || null; }
 function nextVersionNo() { return Math.max(0, ...(S.info?.versions || []).map((v) => v.n || 1)) + 1; }
 const fmtDate = (d) => new Date(d).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' });
@@ -1054,6 +1087,7 @@ function prefetchAsset(id, follow = true) {
     const r = await authFetch(proxyUrl(id));
     return r.ok ? r.arrayBuffer() : null;
   }).catch(() => null);
+  e.buf.then((b) => { e.bufDone = !!b; });
   while (pre.size > 3) pre.delete(pre.keys().next().value);
 }
 function prefetchNext() {
@@ -1591,6 +1625,7 @@ const saveDraftSoon = debounce(saveDraftNow, 1200);
 /** Leaving a photo (next photo, library …): keep the draft and, with
  *  "automatisch speichern", hand it to the background save queue. */
 function leaveAsset() {
+  quickBadge(false);
   if (!S.id || !S.recipe || !S.px || S.saving) return;
   const id = S.id;
   const dirty = !isUnchanged();
@@ -2612,7 +2647,7 @@ $('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') moda
 
 // ---------------------------------------------------------------- settings (per device)
 const settings = (() => {
-  const d = { format: 'jpeg', quality: 95, stack: true, prefetch: 'auto', autosave: false, preview: 'auto', libView: 'timeline', memories: true };
+  const d = { format: 'jpeg', quality: 95, stack: true, prefetch: 'auto', autosave: false, preview: 'auto', libView: 'timeline', memories: true, source: 'darkroom' };
   try { Object.assign(d, JSON.parse(localStorage.getItem('darkroom-settings') || '{}')); } catch { /* defaults */ }
   if (localStorage.getItem('darkroom-q')) d.quality = +localStorage.getItem('darkroom-q');
   if (localStorage.getItem('darkroom-fmt')) d.format = localStorage.getItem('darkroom-fmt');
@@ -2644,6 +2679,10 @@ function openSettings() {
     h('option', { value: '1536' }, 'Mittel – 1536 px (ca. halb so viele Daten)'),
     h('option', { value: '1024' }, 'Klein – 1024 px (am schnellsten)'));
   pv.value = settings.preview;
+  const src = h('select', { id: 'set-source' },
+    h('option', { value: 'darkroom' }, 'Darkroom – aus dem Original (genau)'),
+    h('option', { value: 'immich' }, 'Immich-Vorschau – sofort bearbeitbar (schneller)'));
+  src.value = settings.source || 'darkroom';
   const as = h('input', { type: 'checkbox', checked: settings.autosave });
   const lv = h('select', { id: 'set-libview' },
     h('option', { value: 'timeline' }, 'Zeitachse (nach Tag, wie Immich)'),
@@ -2654,12 +2693,12 @@ function openSettings() {
   const apply = () => {
     const before = [settings.libView, settings.memories];
     Object.assign(settings, { format: fmt.value, quality: +q.value, stack: st.checked, prefetch: pf.value, autosave: as.checked, preview: pv.value,
-      libView: lv.value, memories: mem.checked });
+      libView: lv.value, memories: mem.checked, source: src.value });
     ql.textContent = q.value; syncQ(); storeSettings();
     if (before[0] !== settings.libView) relayGrid();
     if (before[1] !== settings.memories) renderMemories();
   };
-  [fmt, q, st, lo, pf, as, pv, lv, mem].forEach((x) => x.addEventListener(x === q ? 'input' : 'change', apply));
+  [fmt, q, st, lo, pf, as, pv, lv, mem, src].forEach((x) => x.addEventListener(x === q ? 'input' : 'change', apply));
   syncQ();
   modal([
     h('h3', {}, 'Einstellungen'),
@@ -2677,6 +2716,8 @@ function openSettings() {
       h('label', { class: 'check autosave' }, as, h('span', {}, h('b', {}, 'Beim Weiterschalten automatisch speichern'), h('br'),
         h('span', { class: 'muted' }, 'Wie in Lightroom: Bearbeiten, nächstes Foto – das bearbeitete Foto wird im Hintergrund in Immich gespeichert. Aus: Änderungen bleiben als Entwurf, gespeichert wird per „Speichern“ oder gesammelt in der Bibliothek.'))),
       h('h4', {}, 'Durchblättern'),
+      h('div', { class: 'field' }, h('span', {}, 'Bearbeiten mit'), src),
+      h('div', { class: 'hint' }, '„Immich-Vorschau“ nimmt das fertige Vorschaubild aus Immich und ist sofort bearbeitbar – ohne auf das Original zu warten. Beim Hineinzoomen und Speichern wird immer das Original verwendet (es wird dafür schon im Hintergrund geladen). Bei RAW-Fotos ist es das Kamera-JPEG: die echte RAW-Entwicklung ersetzt es nach ein paar Sekunden, Lichter und Farben können sich dabei noch leicht ändern.'),
       h('div', { class: 'field' }, h('span', {}, 'Vorschaugröße'), pv),
       h('div', { class: 'hint' }, 'Größe der Bearbeitungsvorschau. Kleiner lädt deutlich schneller (vor allem unterwegs), die 1:1-Ansicht und das Speichern nutzen immer die volle Auflösung.'),
       h('div', { class: 'field' }, h('span', {}, 'Nächstes Foto'), pf),

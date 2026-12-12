@@ -42,10 +42,27 @@ async def auth(request: Request, call_next):
 def dto(a, with_stack=True):
     # like Immich: search results carry no stack information
     st = STACKS.get(a["stackId"]) if a["stackId"] and with_stack else None
-    return {k: v for k, v in a.items() if k not in ("data", "albums", "stackId", "tags")} | {
+    return {k: v for k, v in a.items() if k not in ("data", "albums", "stackId", "tags", "dims")} | {
         "tags": [tag_dto(TAGS[t]) for t in sorted(a["tags"])],
-        "originalMimeType": "image/jpeg", "width": 100, "height": 100, "ownerId": "u1", "thumbhash": None,
+        "originalMimeType": "image/jpeg", "width": _dims(a)[0], "height": _dims(a)[1], "ownerId": "u1", "thumbhash": None,
         "stack": {"id": st["id"], "primaryAssetId": st["primaryAssetId"], "assetCount": len(st["assets"])} if st else None}
+
+def _dims(a):
+    """like Immich: the photo's pixel size"""
+    if "dims" not in a:
+        w = h = 100
+        try:
+            if a["originalFileName"].lower().endswith((".jpg", ".jpeg", ".png")):
+                from PIL import Image
+                w, h = Image.open(io.BytesIO(a["data"])).size
+            else:
+                import rawpy
+                with rawpy.imread(io.BytesIO(a["data"])) as r:
+                    w, h = r.sizes.width, r.sizes.height
+        except Exception:
+            pass
+        a["dims"] = (w, h)
+    return a["dims"]
 
 @app.on_event("startup")
 def load():
@@ -136,13 +153,15 @@ THUMBS = {}
 @app.get("/api/assets/{aid}/thumbnail")
 def thumbnail(aid: str, size: str = "thumbnail"):
     a = get(aid)
-    if aid not in THUMBS:
+    key = (aid, size == "preview")
+    if key not in THUMBS:
         import sys; sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
         from app import engine as E
         dec = E.decode_bytes(a["data"], a["originalFileName"])
-        p = E.resize_long(dec.img, 400)
-        THUMBS[aid] = E.to_jpeg(E.render(p, E.blur_maps(p), dec.mode, E.default_recipe(dec.mode), spatial=False), 80)
-    return Response(THUMBS[aid], media_type="image/jpeg")
+        # like Immich: thumbnail 250 px (here 400), preview 1440 px
+        p = E.resize_long(dec.img, 1440 if size == "preview" else 400)
+        THUMBS[key] = E.to_jpeg(E.render(p, E.blur_maps(p), dec.mode, E.default_recipe(dec.mode), spatial=False), 90 if size == "preview" else 80)
+    return Response(THUMBS[key], media_type="image/jpeg")
 
 @app.post("/api/assets")
 async def upload(assetData: UploadFile = File(...), fileCreatedAt: str = Form(...), fileModifiedAt: str = Form(...),

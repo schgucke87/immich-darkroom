@@ -163,6 +163,18 @@ kann die geschätzte Tiefe ungenau sein – dann hilft ein größerer Fokusberei
 
 - **Sofort ein Bild:** Beim Öffnen erscheint sofort Immichs fertige Vorschau, bis die bearbeitbare
   Version da ist.
+- **Bearbeiten mit Immich-Vorschau** (⚙ Einstellungen → „Bearbeiten mit“): Statt auf die
+  Vorschau aus dem Original zu warten, wird Immichs fertiges Vorschaubild (ca. 1440 px) direkt im
+  Browser bearbeitbar gemacht – das Foto ist sofort da, und der Server muss nichts entwickeln oder
+  übertragen. Gleichzeitig lädt der Server im Hintergrund das Original, damit die 1:1-Ansicht
+  beim Hineinzoomen schnell aus voller Auflösung kommt; gespeichert wird immer aus dem Original.
+  - *JPEG, HEIC …:* Das Vorschaubild ist das Foto selbst – kein Unterschied zur normalen Vorschau
+    (nur kleiner; auf sehr großen Bildschirmen kommt die volle Auflösung früher vom Server).
+  - *RAW:* Immichs Vorschau ist das JPEG der Kamera. Es wird durch die umgekehrte Darkroom-
+    Tonkurve zurückgerechnet, sodass alle RAW-Regler sofort wie gewohnt wirken. Im Hintergrund
+    wird das RAW entwickelt („RAW wird entwickelt…“ oben links) und ersetzt die Vorschau nach ein
+    paar Sekunden; Lichter (die im JPEG schon beschnitten sind) und die Farbabstimmung der Kamera
+    können sich dabei noch leicht ändern.
 - **Vorschaugröße** (⚙ Einstellungen): Groß 2048 px, Mittel 1536 px (etwa halb so viele Daten),
   Klein 1024 px (etwa ein Viertel). „Automatisch“ nimmt am Rechner Groß, am Handy 1280 px.
   1:1-Ansicht und Speichern nutzen immer die volle Auflösung.
@@ -454,7 +466,7 @@ Alben, `tests/flags.mjs` für Bewertungen und Clipping, `tests/optics.mjs` für 
 Export, `tests/merge.mjs` für HDR/Panorama (Testmaterial aus `tests/make_merge_set.py`) und
 `tests/denoise.mjs` fürs KI-Entrauschen – dafür reicht jedes ONNX-Modell mit Eingang N×3×256×256
 in `DENOISE_MODEL`; `tests/denoise_fallback.py` prüft den Wechsel auf den Prozessor bei einem
-GPU-Fehler – und `tests/timeline.mjs` für Zeitachse und Rückblick, `tests/lensblur.mjs` für die Objektivunschärfe, die mit jedem ONNX-Modell
+GPU-Fehler – und `tests/timeline.mjs` für Zeitachse, Rückblick, Alben und Handy-Navigation, `tests/quick.mjs` fürs Bearbeiten mit der Immich-Vorschau, `tests/lensblur.mjs` für die Objektivunschärfe, die mit jedem ONNX-Modell
 N×3×H×W → N×H×W in `DEPTH_MODEL` läuft und Vorschau und Server-Ergebnis vergleicht).
 
 ## Grenzen / Ideen für später

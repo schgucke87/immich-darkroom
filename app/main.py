@@ -873,7 +873,7 @@ _prefetch_tasks: set = set()
 
 
 @app.post("/api/prefetch/{asset_id}")
-async def prefetch(asset_id: str, size: int = 0):
+async def prefetch(asset_id: str, size: int = 0, full: int = 0):
     """Prepare the next photo in the background (download, decode, preview)
     so that switching to it is quick. Returns immediately."""
     size = PROXY_SIZE if size <= 0 else max(512, min(PROXY_SIZE, round(size / 256) * 256))
@@ -886,8 +886,11 @@ async def prefetch(asset_id: str, size: int = 0):
                 src = await immich.asset(meta["sourceId"])
                 if not src.get("isTrashed"):
                     target = meta["sourceId"]
-            await proxy_bytes(target, size)
-            log.info("prefetched %s", target)
+            if full:  # the photo is open with Immich's preview: load the original for zooming
+                await load(target)
+            else:
+                await proxy_bytes(target, size)
+            log.info("prefetched %s%s", target, " (full)" if full else "")
         except Exception as e:  # only a hint, never an error for the user
             log.info("prefetch %s failed: %s", asset_id, e)
 
