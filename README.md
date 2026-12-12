@@ -52,6 +52,17 @@ Sie greift über die Immich-API auf deine Bibliothek zu. Das **Original bleibt i
   vorgeladen. Am Rechner lädt der Browser die Vorschau komplett vor, am Handy bereitet nur der
   Server sie vor (spart mobile Daten). Einstellbar unter ⚙ Einstellungen.
 
+## Zeitachse und Rückblick
+
+- **Ansicht** (⚙ Einstellungen → Bibliothek): *Raster* (quadratische Kacheln) oder *Zeitachse*
+  wie in Immich – nach Monat und Tag gruppiert, die Fotos in ihrem Seitenverhältnis in Zeilen.
+  Der Kreis neben einem Tag wählt alle Fotos dieses Tages aus (z. B. für HDR, Bewerten, Export).
+  Suchergebnisse sind nach Relevanz sortiert und erscheinen deshalb immer als Raster.
+- **Rückblick „Vor … Jahren“:** oben in „Alle Fotos“ eine Karte pro Jahr mit Fotos von genau
+  diesem Kalendertag (Ortszeit der Aufnahme). Ein Klick zeigt die Fotos jenes Tages mit allen
+  Werkzeugen, „← Zurück“ führt zurück. Mit ▾ einklappbar (bleibt gemerkt), in den
+  Einstellungen abschaltbar.
+
 ## Filter und Alben
 
 - **Filter** (Bibliothek, Knopf „Filter“): Standort (mit/ohne), Dateityp (RAW/kein RAW),
@@ -435,7 +446,7 @@ Alben, `tests/flags.mjs` für Bewertungen und Clipping, `tests/optics.mjs` für 
 Export, `tests/merge.mjs` für HDR/Panorama (Testmaterial aus `tests/make_merge_set.py`) und
 `tests/denoise.mjs` fürs KI-Entrauschen – dafür reicht jedes ONNX-Modell mit Eingang N×3×256×256
 in `DENOISE_MODEL`; `tests/denoise_fallback.py` prüft den Wechsel auf den Prozessor bei einem
-GPU-Fehler – und `tests/lensblur.mjs` für die Objektivunschärfe, die mit jedem ONNX-Modell
+GPU-Fehler – und `tests/timeline.mjs` für Zeitachse und Rückblick, `tests/lensblur.mjs` für die Objektivunschärfe, die mit jedem ONNX-Modell
 N×3×H×W → N×H×W in `DEPTH_MODEL` läuft und Vorschau und Server-Ergebnis vergleicht).
 
 ## Grenzen / Ideen für später

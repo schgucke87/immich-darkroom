@@ -166,7 +166,7 @@ $('#search').addEventListener('input', debounce((e) => { S.lib.query = e.target.
 async function loadGrid(reset) {
   const L = S.lib;
   if (L.loading) { if (reset) L.pendingReset = true; return; }
-  if (reset) { L.items = []; L.page = 1; L.next = null; $('#grid').innerHTML = ''; refreshDraftCount(); }
+  if (reset) { L.items = []; L.page = 1; L.next = null; clearGrid(); refreshDraftCount(); renderMemories(); }
   else if (!L.next) return;
   L.loading = true;
   $('#grid-more').innerHTML = '<span class="spinner"></span>';
@@ -176,8 +176,7 @@ async function loadGrid(reset) {
     L.items.push(...res.items);
     L.next = res.nextPage;
     L.page += 1;
-    const grid = $('#grid');
-    res.items.forEach((a, i) => grid.append(cell(a, start + i)));
+    appendItems(res.items);
     $('#grid-more').textContent = L.items.length ? (L.next ? '' : `${L.items.length} ${L.items.length === 1 ? 'Foto' : 'Fotos'}`) : L.drafts ? 'Keine ungespeicherten Entwürfe' : activeFilters() ? 'Keine Fotos für diese Filter' : 'Keine Fotos gefunden';
     updateSelBar();
   } catch (e) {
@@ -186,6 +185,122 @@ async function loadGrid(reset) {
     L.loading = false;
     if (L.pendingReset) { L.pendingReset = false; loadGrid(true); }
   }
+}
+
+// ---------------------------------------------------------------- library: grid or timeline (by day, like Immich)
+const timelineOn = () => settings.libView === 'timeline' && !S.lib.query;
+function clearGrid() {
+  const g = $('#grid');
+  g.innerHTML = '';
+  g.classList.toggle('timeline', timelineOn());
+}
+/** re-lay the loaded photos (after switching the view in the settings) */
+function relayGrid() {
+  clearGrid();
+  appendItems(S.lib.items);
+  syncPicked();
+}
+const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const dayDate = (key) => new Date(`${key}T12:00:00Z`);
+function dayLabel(key) {
+  if (key === 'unknown') return 'Ohne Datum';
+  const today = localDay();
+  if (key === today) return 'Heute';
+  const y = new Date(); y.setDate(y.getDate() - 1);
+  if (key === localDay(y)) return 'Gestern';
+  const opts = { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' };
+  if (key.slice(0, 4) !== today.slice(0, 4)) opts.year = 'numeric';
+  return dayDate(key).toLocaleDateString('de-DE', opts);
+}
+const monthLabel = (key) => (key === 'unknown' ? 'Ohne Datum' : dayDate(key).toLocaleDateString('de-DE', { month: 'long', year: 'numeric', timeZone: 'UTC' }));
+function appendItems(items) {
+  const g = $('#grid');
+  if (!g.classList.contains('timeline')) { items.forEach((a) => g.append(cell(a))); return; }
+  for (const a of items) {
+    const key = /^\d{4}-\d{2}-\d{2}/.test(a.date || '') ? a.date.slice(0, 10) : 'unknown';
+    let day = g.lastElementChild?.dataset.day === key ? g.lastElementChild : g.querySelector(`.day[data-day="${key}"]`);
+    if (!day) {
+      const mon = key.slice(0, 7);
+      if (!g.querySelector(`.month-head[data-month="${mon}"]`)) g.append(h('h2', { class: 'month-head', 'data-month': mon }, monthLabel(key)));
+      day = dayGroup(key);
+      g.append(day);
+    }
+    day.querySelector('.day-cells').append(tlCell(a));
+  }
+}
+function dayGroup(key) {
+  const pick = h('button', { class: 'day-pick', title: 'Alle Fotos dieses Tages auswählen', 'aria-label': 'Tag auswählen' });
+  const sec = h('section', { class: 'day', 'data-day': key },
+    h('div', { class: 'day-head' }, pick, h('span', {}, dayLabel(key))),
+    h('div', { class: 'day-cells' }));
+  pick.addEventListener('click', () => {
+    const ids = [...sec.querySelectorAll('.cell')].map((c) => c.dataset.id);
+    const all = ids.every((id) => S.sel.has(id));
+    ids.forEach((id) => (all ? S.sel.delete(id) : S.sel.add(id)));
+    S.lastPick = ids[ids.length - 1];
+    S.selecting = true;
+    syncPicked();
+  });
+  return sec;
+}
+function tlCell(a) {
+  const c = cell(a);
+  const ar = (x) => Math.min(3, Math.max(0.5, x));
+  c.style.setProperty('--ar', a.w && a.h ? ar(a.w / a.h).toFixed(3) : '1');
+  const img = c.querySelector('img');
+  // the stored size can ignore the EXIF orientation: the thumbnail knows better
+  img.addEventListener('load', () => {
+    if (!img.naturalWidth || !img.naturalHeight) return;
+    const r = ar(img.naturalWidth / img.naturalHeight);
+    if (Math.abs(r / parseFloat(c.style.getPropertyValue('--ar')) - 1) > 0.03) c.style.setProperty('--ar', r.toFixed(3));
+  }, { once: true });
+  return c;
+}
+
+// ---------------------------------------------------------------- library: "Vor … Jahren" (memories)
+let memCache = null;
+async function renderMemories() {
+  const box = $('#memories');
+  const L = S.lib;
+  if (L.filters.day && !L.query) { // one day picked (from a memory): a way back
+    const d = L.filters.day, n = +localDay().slice(0, 4) - +d.slice(0, 4);
+    const back = h('button', { class: 'small' }, '← Zurück');
+    back.addEventListener('click', () => { const f = { ...S.lib.filters }; delete f.day; setFilters(f); renderFilterPanel(); });
+    box.innerHTML = '';
+    box.classList.remove('hidden', 'collapsed');
+    box.append(h('div', { class: 'mem-back' }, back, h('span', {}, `Fotos vom ${dayDate(d).toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })}`),
+      n > 0 ? h('span', { class: 'muted' }, n === 1 ? 'vor 1 Jahr' : `vor ${n} Jahren`) : null));
+    return;
+  }
+  const show = settings.memories !== false && !L.query && !L.albumId && !L.fav && !L.drafts && !activeFilters();
+  if (!show) { box.classList.add('hidden'); return; }
+  const today = localDay();
+  if (!memCache || memCache.date !== today) memCache = { date: today, p: api(`/api/memories?date=${today}`).catch(() => []) };
+  const list = await memCache.p;
+  const still = settings.memories !== false && !S.lib.query && !S.lib.albumId && !S.lib.fav && !S.lib.drafts && !activeFilters();
+  if (!list.length || !still) { box.classList.add('hidden'); return; }
+  box.innerHTML = '';
+  box.classList.remove('hidden');
+  const collapsed = localStorage.getItem('darkroom-mem-collapsed') === '1';
+  box.classList.toggle('collapsed', collapsed);
+  const head = h('button', { class: 'mem-head', 'aria-expanded': String(!collapsed), title: 'Ein-/ausklappen' },
+    h('span', { class: 'chev' }, '▾'), 'Rückblick',
+    h('span', { class: 'muted' }, `${dayDate(today).toLocaleDateString('de-DE', { day: 'numeric', month: 'long', timeZone: 'UTC' })} · ${list.length} ${list.length === 1 ? 'Jahr' : 'Jahre'}`));
+  head.addEventListener('click', () => {
+    const c = !box.classList.contains('collapsed');
+    box.classList.toggle('collapsed', c);
+    head.setAttribute('aria-expanded', String(!c));
+    localStorage.setItem('darkroom-mem-collapsed', c ? '1' : '0');
+  });
+  const row = h('div', { class: 'mem-row' }, ...list.map((m) => {
+    const card = h('button', { class: 'mem-card', title: `Fotos vom ${dayDate(m.day).toLocaleDateString('de-DE', { timeZone: 'UTC' })} zeigen` },
+      h('img', { src: `/api/thumb/${m.cover}`, alt: '', loading: 'lazy' }),
+      h('span', { class: 'mem-label' }, h('b', {}, m.years === 1 ? 'Vor 1 Jahr' : `Vor ${m.years} Jahren`),
+        h('span', {}, `${m.day.slice(0, 4)} · ${m.count} ${m.count === 1 ? 'Foto' : 'Fotos'}`)));
+    card.addEventListener('click', () => { setFilters({ day: m.day }); renderFilterPanel(); $('#grid-wrap').scrollTop = 0; });
+    return card;
+  }));
+  box.append(head, row);
 }
 
 function cell(a) {
@@ -394,6 +509,7 @@ function filterSummary() {
   if (f.unrated) out.push('unbewertet');
   for (const k of ['make', 'model', 'lensModel', 'country']) if (f[k]) out.push(f[k]);
   if (f.from || f.to) out.push(`${f.from ? new Date(f.from).toLocaleDateString('de-DE') : '…'} – ${f.to ? new Date(f.to).toLocaleDateString('de-DE') : '…'}`);
+  if (f.day) out.push(`am ${dayDate(f.day).toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })}`);
   if (f.notInAlbum) out.push('in keinem Album');
   if (f.tag) out.push('# ' + (tagName(f.tag) || 'Stichwort'));
   return out;
@@ -583,6 +699,7 @@ function pickCell(id, range) {
 }
 function syncPicked() {
   $$('#grid .cell').forEach((c) => c.classList.toggle('picked', S.sel.has(c.dataset.id)));
+  $$('#grid .day').forEach((d) => d.classList.toggle('all-picked', [...d.querySelectorAll('.cell')].every((c) => S.sel.has(c.dataset.id))));
   updateSelBar();
 }
 function setSelecting(on) {
@@ -2447,7 +2564,7 @@ $('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') moda
 
 // ---------------------------------------------------------------- settings (per device)
 const settings = (() => {
-  const d = { format: 'jpeg', quality: 95, stack: true, prefetch: 'auto', autosave: false, preview: 'auto' };
+  const d = { format: 'jpeg', quality: 95, stack: true, prefetch: 'auto', autosave: false, preview: 'auto', libView: 'grid', memories: true };
   try { Object.assign(d, JSON.parse(localStorage.getItem('darkroom-settings') || '{}')); } catch { /* defaults */ }
   if (localStorage.getItem('darkroom-q')) d.quality = +localStorage.getItem('darkroom-q');
   if (localStorage.getItem('darkroom-fmt')) d.format = localStorage.getItem('darkroom-fmt');
@@ -2480,15 +2597,28 @@ function openSettings() {
     h('option', { value: '1024' }, 'Klein – 1024 px (am schnellsten)'));
   pv.value = settings.preview;
   const as = h('input', { type: 'checkbox', checked: settings.autosave });
+  const lv = h('select', { id: 'set-libview' },
+    h('option', { value: 'grid' }, 'Raster (quadratisch)'),
+    h('option', { value: 'timeline' }, 'Zeitachse (nach Tag, wie Immich)'));
+  lv.value = settings.libView;
+  const mem = h('input', { type: 'checkbox', id: 'set-memories', checked: settings.memories !== false });
   const apply = () => {
-    Object.assign(settings, { format: fmt.value, quality: +q.value, stack: st.checked, prefetch: pf.value, autosave: as.checked, preview: pv.value });
+    const before = [settings.libView, settings.memories];
+    Object.assign(settings, { format: fmt.value, quality: +q.value, stack: st.checked, prefetch: pf.value, autosave: as.checked, preview: pv.value,
+      libView: lv.value, memories: mem.checked });
     ql.textContent = q.value; syncQ(); storeSettings();
+    if (before[0] !== settings.libView) relayGrid();
+    if (before[1] !== settings.memories) renderMemories();
   };
-  [fmt, q, st, lo, pf, as, pv].forEach((x) => x.addEventListener(x === q ? 'input' : 'change', apply));
+  [fmt, q, st, lo, pf, as, pv, lv, mem].forEach((x) => x.addEventListener(x === q ? 'input' : 'change', apply));
   syncQ();
   modal([
     h('h3', {}, 'Einstellungen'),
     h('div', { class: 'settings' },
+      h('h4', {}, 'Bibliothek'),
+      h('div', { class: 'field' }, h('span', {}, 'Ansicht'), lv),
+      h('label', { class: 'check autosave' }, mem, h('span', {}, h('b', {}, 'Rückblick „Vor … Jahren“ anzeigen'), h('br'),
+        h('span', { class: 'muted' }, 'Fotos, die an diesem Tag in früheren Jahren entstanden sind – oben in „Alle Fotos“, einklappbar.'))),
       h('h4', {}, 'Speichern'),
       h('div', { class: 'field' }, h('span', {}, 'Format'), fmt),
       qrow,

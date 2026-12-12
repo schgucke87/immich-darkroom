@@ -15,7 +15,7 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
@@ -486,6 +486,13 @@ def _filters(f: dict) -> tuple[dict, list]:
         native["takenAfter"] = f["from"] + "T00:00:00.000Z" if len(f["from"]) == 10 else f["from"]
     if f.get("to"):
         native["takenBefore"] = f["to"] + "T23:59:59.999Z" if len(f["to"]) == 10 else f["to"]
+    if f.get("day"):
+        # one calendar day in the photo's local time (like Immich's timeline):
+        # wide UTC window, exact check on localDateTime
+        d0 = datetime.fromisoformat(f["day"][:10])
+        native["takenAfter"] = (d0 - timedelta(hours=14)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        native["takenBefore"] = (d0 + timedelta(hours=38)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        post.append(lambda a, d=f["day"][:10]: _local_day(a) == d)
     if f.get("tag"):
         native["tagIds"] = [f["tag"]]
     if f.get("notInAlbum"):
@@ -495,6 +502,10 @@ def _filters(f: dict) -> tuple[dict, list]:
     elif f.get("edited") == "no":
         post.append(lambda a: a["id"] not in _edited_cache["ids"])
     return native, post
+
+
+def _local_day(a: dict) -> str:
+    return (a.get("localDateTime") or a.get("fileCreatedAt") or "")[:10]
 
 
 def _has_gps(a: dict) -> bool:
@@ -571,6 +582,59 @@ async def search(body: dict = Body(...)):
         if not next_page or len(items) >= size // 2:
             break
     return {"items": items, "nextPage": next_page}
+
+
+_memories_cache: dict[str, tuple[float, list]] = {}
+
+
+@app.get("/api/memories")
+async def memories(date: str = ""):
+    """"Vor … Jahren" (like Immich's memories): photos taken on this calendar
+    day in earlier years.  date = the viewer's local today (YYYY-MM-DD)."""
+    try:
+        today = datetime.fromisoformat(date[:10]) if date else datetime.now()
+    except ValueError:
+        raise HTTPException(400, "bad date")
+    key = today.strftime("%Y-%m-%d")
+    hit = _memories_cache.get(key)
+    if hit and time.time() - hit[0] < 600:
+        return hit[1]
+    smap = await stack_map()
+
+    async def year(n: int):
+        try:
+            d = today.replace(year=today.year - n)
+        except ValueError:  # 29 February
+            return None
+        day = d.strftime("%Y-%m-%d")
+        native, post = _filters({"day": day})
+        try:
+            res = await immich.search_metadata({"size": 200, "page": 1, "type": "IMAGE", "withExif": True, "order": "desc", **native})
+        except ImmichError:
+            return None
+        items = []
+        for a in res["assets"]["items"]:
+            primary, count = smap.get(a["id"], (None, 0))
+            if primary and primary != a["id"]:
+                continue
+            if not all(ok(a) for ok in post):
+                continue
+            it = _slim(a)
+            if primary:
+                it["stack"] = count
+            items.append(it)
+        if not items:
+            return None
+        # cover: a favourite or the best rated photo, else the first
+        cover = max(items, key=lambda it: (bool(it.get("favorite")), it.get("rating") or 0))
+        return {"years": n, "day": day, "count": len(items), "cover": cover["id"], "ids": [it["id"] for it in items[:12]]}
+
+    out = []
+    for chunk in range(1, 31, 10):
+        out += await asyncio.gather(*(year(n) for n in range(chunk, chunk + 10)))
+    out = [m for m in out if m]
+    _memories_cache[key] = (time.time(), out)
+    return out
 
 
 @app.get("/api/suggestions")

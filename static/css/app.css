@@ -542,3 +542,40 @@ textarea:disabled { opacity: .45; }
 .merge-opts .field > span:first-child { width: 100px; }
 .merge-opts .field select { flex: 1; min-width: 0; }
 body.mobile .merge-opts { margin-left: 0; }
+
+/* ---- library timeline (grouped by day, like Immich) */
+.grid.timeline { display: block; --row-h: 180px; }
+body.mobile .grid.timeline { --row-h: 104px; }
+.month-head { font-size: 19px; font-weight: 600; margin: 20px 2px 2px; }
+.month-head:first-child { margin-top: 2px; }
+.day { margin-bottom: 10px; }
+.day-head { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 2px; font-size: 13px; font-weight: 600; color: var(--fg); }
+.day-pick { width: 20px; height: 20px; min-width: 20px; padding: 0; border-radius: 50%; border: 2px solid var(--muted); background: transparent; display: none; position: relative; }
+.day:hover .day-pick, body.selecting .day-pick, body.mobile.selecting .day-pick { display: inline-block; }
+.day.all-picked .day-pick { background: var(--accent); border-color: var(--accent); }
+.day.all-picked .day-pick::after { content: ''; position: absolute; left: 5px; top: 1px; width: 5px; height: 10px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.day-cells { display: flex; flex-wrap: wrap; gap: 4px; }
+.day-cells::after { content: ''; flex: 999999 1 0; }
+.timeline .cell { aspect-ratio: auto; height: var(--row-h); flex: var(--ar, 1) 1 calc(var(--ar, 1) * var(--row-h)); min-width: 0; border-radius: 2px; }
+body.mobile .day-cells { gap: 2px; }
+body.mobile .day-head { padding: 0 8px; }
+body.mobile .month-head { padding: 0 8px; font-size: 17px; }
+
+/* ---- "Vor … Jahren" */
+.memories { margin: 0 0 12px; }
+.mem-head { display: flex; align-items: center; gap: 8px; background: none; border: 0; padding: 4px 2px; font-size: 15px; font-weight: 600; color: var(--fg); cursor: pointer; }
+.mem-head .muted { font-weight: 400; font-size: 13px; }
+.mem-head .chev { display: inline-block; transition: transform .15s; color: var(--muted); }
+.memories.collapsed .chev { transform: rotate(-90deg); }
+.memories.collapsed .mem-row { display: none; }
+.mem-row { display: flex; gap: 10px; overflow-x: auto; padding: 6px 2px 4px; scroll-snap-type: x proximity; }
+.mem-card { position: relative; flex: 0 0 auto; width: 150px; height: 200px; padding: 0; border: 0; border-radius: 10px; overflow: hidden; background: var(--bg3); cursor: pointer; scroll-snap-align: start; }
+.mem-card img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .2s; }
+.mem-card:hover img { transform: scale(1.04); }
+.mem-label { position: absolute; left: 0; right: 0; bottom: 0; padding: 28px 10px 8px; background: linear-gradient(transparent, rgba(0,0,0,.78)); color: #fff; text-align: left; }
+.mem-label b { display: block; font-size: 14px; }
+.mem-label span { font-size: 11px; opacity: .85; }
+body.mobile .memories { padding: 6px 6px 0; }
+body.mobile .mem-card { width: 108px; height: 148px; border-radius: 8px; }
+.mem-back { display: flex; align-items: center; gap: 10px; font-weight: 600; flex-wrap: wrap; }
+.mem-back .muted { font-weight: 400; }
